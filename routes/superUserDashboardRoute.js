@@ -8,36 +8,40 @@ const { verifyToken, requireSuperUser } = require("../middleware/authMiddleware"
 // Super user dashboard stats
 router.get("/super-stats", verifyToken, requireSuperUser, async (req, res) => {
   try {
-    // 1️⃣ Total tenants
-    const totalTenants = await Tenant.countDocuments();
-
-    // 2️⃣ Total users across all tenants
-    const totalUsers = await User.countDocuments();
-
-    // 3️⃣ Breakdown per tenant with status
-    const tenantsWithCounts = await Tenant.aggregate([
-      {
-        $lookup: {
-          from: "users", // collection name in MongoDB
-          localField: "tenantId",
-          foreignField: "tenantId",
-          as: "users",
+    const [totalTenants, totalUsers, tenantsWithCounts] = await Promise.all([
+      Tenant.countDocuments(),
+      User.countDocuments(),
+      Tenant.aggregate([
+        {
+          $lookup: {
+            from: "users",
+            let: { tid: "$tenantId" },
+            pipeline: [
+              { $match: { $expr: { $eq: ["$tenantId", "$$tid"] } } },
+              { $count: "count" },
+            ],
+            as: "userStats",
+          },
         },
-      },
-      {
-        $project: {
-          name: 1,
-          tenantId: 1,
-          status: { $ifNull: ["$status", "active"] },
-          totalUsers: { $size: "$users" },
+        {
+          $project: {
+            name: 1,
+            tenantId: 1,
+            currency: { $ifNull: ["$currency", "Kshs"] },
+            theme: 1,
+            status: { $ifNull: ["$status", "active"] },
+            totalUsers: {
+              $ifNull: [{ $arrayElemAt: ["$userStats.count", 0] }, 0],
+            },
+          },
         },
-      },
+      ]),
     ]);
 
     res.json({
       totalTenants,
       totalUsers,
-      tenants: tenantsWithCounts, // detailed breakdown
+      tenants: tenantsWithCounts,
     });
   } catch (err) {
     console.error("Error fetching super user stats:", err);

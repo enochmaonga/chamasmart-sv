@@ -1,12 +1,12 @@
 {
   "name": "chama-proxy",
   "version": "1.0.0",
-  "main": "index.js",
+  "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start"
+    "dev": "nodemon server.js",
+    "start": "node server.js",
+    "seed:admin": "node scripts/createSuperUser.js",
+    "reset:password": "node scripts/resetUserPassword.js"
   },
   "keywords": [],
   "author": "",
@@ -22,5 +22,8 @@
     "nanoid": "^5.1.5",
     "nodemailer": "^7.0.5",
     "uuid": "^11.1.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
   }
 }

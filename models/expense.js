@@ -9,5 +9,7 @@ const expenseSchema = new mongoose.Schema({
   description: { type: String }                   
 }, { timestamps: true });
 
+expenseSchema.index({ tenantId: 1, date: -1 });
+
 module.exports = mongoose.model("Expense", expenseSchema);
 

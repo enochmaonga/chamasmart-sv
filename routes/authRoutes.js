@@ -5,7 +5,10 @@ const Tenant = require('../models/tenantModel');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 
-// Login route
+function escapeRegex(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // Login route
 router.post('/login', async (req, res) => {
     const { email, password } = req.body;
@@ -15,30 +18,49 @@ router.post('/login', async (req, res) => {
     }
 
     try {
-        // Find user by email
-        const user = await User.findOne({ email });
+        const cleanEmail = email.trim();
+        const lowerEmail = cleanEmail.toLowerCase();
+
+        // Try indexed exact/lowercase match first; fall back to case-insensitive regex only if needed
+        let user = await User.findOne({
+            email: lowerEmail === cleanEmail ? cleanEmail : { $in: [cleanEmail, lowerEmail] }
+        }).lean();
+
         if (!user) {
-            return res.status(401).json({ success: false, message: 'Invalid credentials' });
+            user = await User.findOne({
+                email: { $regex: new RegExp(`^${escapeRegex(cleanEmail)}$`, 'i') }
+            }).lean();
+        }
+
+        if (!user) {
+            return res.status(401).json({ success: false, message: `No user found with email "${cleanEmail}"` });
         }
 
         // Validate password
-        const isMatch = await bcrypt.compare(password, user.password);
+        const isMatch = await bcrypt.compare(password, user.password || '');
         if (!isMatch) {
-            return res.status(401).json({ success: false, message: 'Invalid credentials' });
+            return res.status(401).json({ success: false, message: 'Invalid password' });
         }
 
-        // Remove sensitive info
-        const { password: _, ...userData } = user.toObject();
+        // Strip sensitive fields
+        const {
+            password: _password,
+            resetPasswordToken: _resetToken,
+            resetPasswordExpires: _resetExpires,
+            ...userData
+        } = user;
 
-        let tokenPayload = {
+        const tokenPayload = {
             id: user._id,
             email: user.email,
-            userType: user.userType // 👈 always present
+            userType: user.userType,
         };
 
-        // If normal tenant user, include tenantId
-        if (user.userType !== "super") {
-            const tenant = await Tenant.findOne({ tenantId: user.tenantId });
+        // If normal tenant user, confirm tenant exists and attach tenantId
+        if (user.userType !== 'super') {
+            const tenant = await Tenant.findOne({ tenantId: user.tenantId })
+                .select('tenantId')
+                .lean();
             if (!tenant) {
                 return res.status(404).json({ success: false, message: 'Tenant not found' });
             }
@@ -53,17 +75,16 @@ router.post('/login', async (req, res) => {
 
         return res.json({
             success: true,
-            message: `${user.userType === "super" ? "Super user" : "User"} logged in successfully`,
+            message: `${user.userType === 'super' ? 'Super user' : 'User'} logged in successfully`,
             user: userData,
             tenantId: tokenPayload.tenantId,
-            accessToken: token
+            accessToken: token,
         });
 
     } catch (err) {
-        console.error(err);
+        console.error('Login error:', err);
         res.status(500).json({ success: false, message: err.message });
     }
 });
-
 
 module.exports = router;

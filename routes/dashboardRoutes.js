@@ -5,59 +5,129 @@ const Tenant = require("../models/tenantModel");
 const User = require("../models/user");
 const Contribution = require("../models/contributionModel");
 const Expense = require("../models/expense");
+const { verifyToken } = require("../middleware/authMiddleware");
+
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
 
 // GET /api/dashboard/stats?tenantId=<Nano ID>
-router.get("/stats", async (req, res) => {
-    try {
-        let { tenantId } = req.query;
-        if (!tenantId) return res.status(400).json({ error: "tenantId is required" });
+router.get("/stats", verifyToken, async (req, res) => {
+  try {
+    let { tenantId } = req.query;
+    if (!tenantId) return res.status(400).json({ error: "tenantId is required" });
 
-        tenantId = tenantId.trim(); // normalize Nano ID
-        console.log("DEBUG: Request tenantId:", tenantId);
+    tenantId = tenantId.trim();
 
-        // Confirm tenant exists
-        const tenant = await Tenant.findOne({ $or: [{ name: tenantId }, { tenantId }] });
-        if (!tenant) return res.status(404).json({ error: "" });
+    // Confirm tenant exists
+    const tenant = await Tenant.findOne({ $or: [{ tenantId }, { name: tenantId }] })
+      .select("tenantId")
+      .lean();
+    if (!tenant) return res.status(404).json({ error: "Tenant not found" });
 
-        const queryTenantId = tenant.tenantId; // Nano ID stored in DB
-        console.log("DEBUG: Querying collections with tenantId:", queryTenantId);
+    const queryTenantId = tenant.tenantId;
 
-        // 1️⃣ Members
-        const totalMembersCount = await User.countDocuments({ tenantId: queryTenantId });
-
-        // 2️⃣ Contributions
-        const allContributions = await Contribution.find({ tenantId: queryTenantId });
-        let totalContributions = 0;
-        const validMonths = [
-            "January", "February", "March", "April", "May", "June",
-            "July", "August", "September", "October", "November", "December"
-        ];
-
-        allContributions.forEach(member => {
-            member.contributions?.forEach(year => {
-                validMonths.forEach(month => {
-                    totalContributions += Number(year.monthly?.[month]) || 0;
-                });
-            });
-        });
-
-
-        // 3️⃣ Expenses
-        const expenses = await Expense.find({ tenantId: queryTenantId });
-        const totalExpenses = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-
-        // 4️⃣ Send response
-        res.json({
-            totalMembers: totalMembersCount,
-            totalContributions,
-            totalExpenses,
-            balance: totalContributions - totalExpenses
-        });
-
-    } catch (err) {
-        console.error("❌ Error:", err);
-        res.status(500).json({ error: "Failed to fetch dashboard stats" });
+    // Tenant access authorization
+    if (req.user.userType !== "super" && req.user.tenantId !== queryTenantId) {
+      return res.status(403).json({ error: "Access denied to tenant dashboard stats" });
     }
+
+    const currentYear = new Date().getFullYear();
+
+    // Run independent dashboard queries in parallel
+    const [
+      totalMembersCount,
+      inactiveMembersCount,
+      contributionAgg,
+      yearlyContributionAgg,
+      expenseAgg,
+      recentExpenses,
+    ] = await Promise.all([
+      User.countDocuments({ tenantId: queryTenantId }),
+      User.countDocuments({
+        tenantId: queryTenantId,
+        state: { $regex: /^inactive|suspended$/i },
+      }),
+      Contribution.aggregate([
+        { $match: { tenantId: queryTenantId } },
+        { $unwind: "$contributions" },
+        {
+          $project: {
+            monthlyAmounts: {
+              $map: {
+                input: { $objectToArray: { $ifNull: ["$contributions.monthly", {}] } },
+                as: "item",
+                in: { $toDouble: "$$item.v" },
+              },
+            },
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            total: { $sum: { $sum: "$monthlyAmounts" } },
+          },
+        },
+      ]),
+      Contribution.aggregate([
+        { $match: { tenantId: queryTenantId } },
+        { $unwind: "$contributions" },
+        { $match: { "contributions.year": currentYear } },
+        {
+          $project: {
+            monthlyEntries: {
+              $objectToArray: { $ifNull: ["$contributions.monthly", {}] },
+            },
+          },
+        },
+        { $unwind: "$monthlyEntries" },
+        {
+          $group: {
+            _id: "$monthlyEntries.k",
+            total: { $sum: { $toDouble: "$monthlyEntries.v" } },
+          },
+        },
+      ]),
+      Expense.aggregate([
+        { $match: { tenantId: queryTenantId } },
+        { $group: { _id: null, total: { $sum: "$amount" } } },
+      ]),
+      Expense.find({ tenantId: queryTenantId })
+        .sort({ date: -1, createdAt: -1 })
+        .limit(5)
+        .select("expenseType amount date beneficiary description")
+        .lean(),
+    ]);
+
+    const totalContributions = contributionAgg[0]?.total || 0;
+    const totalExpenses = expenseAgg[0]?.total || 0;
+    const activeMembers = Math.max(0, totalMembersCount - inactiveMembersCount);
+
+    const monthTotalsMap = Object.fromEntries(
+      yearlyContributionAgg.map((entry) => [entry._id, entry.total || 0])
+    );
+    const monthlyContributions = MONTHS.map((month) => ({
+      month,
+      shortMonth: month.slice(0, 3),
+      amount: monthTotalsMap[month] || 0,
+    }));
+
+    res.json({
+      totalMembers: totalMembersCount,
+      activeMembers,
+      inactiveMembers: inactiveMembersCount,
+      totalContributions,
+      totalExpenses,
+      balance: totalContributions - totalExpenses,
+      currentYear,
+      monthlyContributions,
+      recentExpenses,
+    });
+  } catch (err) {
+    console.error("❌ Error fetching dashboard stats:", err);
+    res.status(500).json({ error: "Failed to fetch dashboard stats" });
+  }
 });
 
 module.exports = router;

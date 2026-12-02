@@ -29,4 +29,7 @@ const contributionSchema = new mongoose.Schema({
   contributions: [contributionYearSchema]
 });
 
+contributionSchema.index({ tenantId: 1, memberNumber: 1 }, { unique: true });
+contributionSchema.index({ tenantId: 1, "contributions.year": 1 });
+
 module.exports = mongoose.model("Contribution", contributionSchema);

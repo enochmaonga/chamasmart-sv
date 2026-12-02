@@ -18,6 +18,8 @@ const userSchema = new mongoose.Schema({
     enum: ['Active', 'Inactive'],
     default: 'Active',
   },
+  resetPasswordToken: { type: String, default: null },
+  resetPasswordExpires: { type: Date, default: null },
   createdAt: { type: Date, default: Date.now },
 });
 
@@ -26,6 +28,11 @@ userSchema.index({ tenantId: 1, memberNumber: 1 }, { unique: true });
 
 // Also make email unique per tenant
 userSchema.index({ tenantId: 1, email: 1 }, { unique: true });
+
+// Speed up login, password reset, and member name lookups
+userSchema.index({ email: 1 });
+userSchema.index({ resetPasswordToken: 1 }, { sparse: true });
+userSchema.index({ tenantId: 1, firstName: 1 });
 
 module.exports = mongoose.model('User', userSchema);
 
