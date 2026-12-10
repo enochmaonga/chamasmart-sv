@@ -5,16 +5,24 @@ const User = require("../models/user");
 const Counter = require("../models/counter");
 const bcrypt = require("bcrypt");
 const { requireSuperUser, verifyToken } = require("../middleware/authMiddleware");
+const {
+  getTenantTypeConfig,
+  createTenantSlugBase,
+  ensureTenantDefaults,
+} = require("../config/tenantTypes");
 
 // ✅ Create tenant
 router.post("/register-tenant", verifyToken, requireSuperUser, async (req, res) => {
-  const { name, theme, currency } = req.body;
+  const { name, theme, currency, type = "savings_chama" } = req.body;
 
   if (!name) {
     return res.status(400).json({ message: "Tenant name is required" });
   }
 
   try {
+    if (!getTenantTypeConfig(type) || !["savings_chama", "merry_go_round", "welfare_group", "investment_group"].includes(type)) {
+      return res.status(400).json({ message: "Invalid tenant type" });
+    }
     const existing = await Tenant.findOne({ name });
     if (existing) {
       return res.status(409).json({ message: "Tenant already exists" });
@@ -32,10 +40,22 @@ router.post("/register-tenant", verifyToken, requireSuperUser, async (req, res) 
     }
 
     const tenantId = `TN${String(newNumber).padStart(3, "0")}`;
+    const slugBase = createTenantSlugBase(name);
+    let slug = slugBase;
+    let suffix = 2;
+    while (await Tenant.exists({ slug })) {
+      slug = `${slugBase}-${suffix}`;
+      suffix += 1;
+    }
+    const typeConfig = getTenantTypeConfig(type);
 
     const tenant = new Tenant({
       name,
       tenantId,
+      slug,
+      type,
+      contributionTypes: typeConfig.contributionTypes,
+      expenseTypes: typeConfig.expenseTypes,
       theme: {
         primaryColor: theme?.primaryColor || "#616161",
         accentColor: theme?.accentColor || "#666666",
@@ -50,6 +70,9 @@ router.post("/register-tenant", verifyToken, requireSuperUser, async (req, res) 
     res.status(201).json({ message: "Tenant registered successfully", tenant });
   } catch (err) {
     console.error(err);
+    if (err.code === 11000) {
+      return res.status(409).json({ message: "Tenant name or dashboard URL already exists" });
+    }
     res.status(500).json({ message: "Error registering tenant", error: err.message });
   }
 });
@@ -57,7 +80,8 @@ router.post("/register-tenant", verifyToken, requireSuperUser, async (req, res) 
 // ✅ List tenants
 router.get("/", verifyToken, requireSuperUser, async (req, res) => {
   try {
-    const tenants = await Tenant.find({}).sort({ tenantId: 1 }).lean();
+    const tenants = await Tenant.find({}).sort({ tenantId: 1 });
+    await Promise.all(tenants.map((tenant) => ensureTenantDefaults(tenant, Tenant)));
     res.json(tenants);
   } catch (err) {
     console.error("Error fetching tenants:", err);
@@ -71,12 +95,18 @@ router.get("/my-tenant", verifyToken, async (req, res) => {
     const user = req.user;
     if (!user.tenantId) return res.status(400).json({ message: "User has no tenant assigned" });
 
-    const tenant = await Tenant.findOne({ tenantId: user.tenantId }).lean();
+    const tenant = await Tenant.findOne({ tenantId: user.tenantId });
     if (!tenant) return res.status(404).json({ message: "Tenant not found" });
+    await ensureTenantDefaults(tenant, Tenant);
 
     res.json({
       id: tenant.tenantId,
+      tenantId: tenant.tenantId,
+      slug: tenant.slug,
       name: tenant.name,
+      type: tenant.type,
+      contributionTypes: tenant.contributionTypes,
+      expenseTypes: tenant.expenseTypes,
       theme: tenant.theme,
       currency: tenant.currency,
     });
@@ -89,23 +119,24 @@ router.get("/my-tenant", verifyToken, async (req, res) => {
 // ✅ Get a single tenant
 router.get("/:tenantId", verifyToken, async (req, res) => {
   try {
-    const { tenantId } = req.params;
+    const { tenantId: tenantKey } = req.params;
     const user = req.user;
 
-    // 1️⃣ If the user is a super user, allow any tenantId
-    // 2️⃣ If not a super user, only allow their own tenantId
-    if (user.userType !== "super" && user.tenantId !== tenantId) {
+    const tenant = await Tenant.findOne({
+      $or: [{ tenantId: tenantKey }, { slug: tenantKey }],
+    });
+    if (!tenant) {
+      return res.status(404).json({ message: "Tenant not found" });
+    }
+
+    if (user.userType !== "super" && user.tenantId !== tenant.tenantId) {
       return res
         .status(403)
         .json({ message: "Not authorized to access this tenant" });
     }
 
-    const tenant = await Tenant.findOne({ tenantId }).lean();
-    if (!tenant) {
-      return res.status(404).json({ message: "Tenant not found" });
-    }
-
-    res.json(tenant);
+    await ensureTenantDefaults(tenant, Tenant);
+    res.json(tenant.toObject());
   } catch (err) {
     console.error("Error fetching tenant:", err);
     res.status(500).json({ message: "Server error" });
@@ -168,22 +199,25 @@ router.post("/:tenantId/admin", verifyToken, requireSuperUser, async (req, res) 
 router.put("/:tenantId", verifyToken, requireSuperUser, async (req, res) => {
   try {
     const { tenantId } = req.params;
-    const { name, theme, currency, status } = req.body;
+    const { name, theme, currency, status, type } = req.body;
+    if (type && !["savings_chama", "merry_go_round", "welfare_group", "investment_group"].includes(type)) {
+      return res.status(400).json({ message: "Invalid tenant type" });
+    }
 
-    const tenant = await Tenant.findOneAndUpdate(
-      { tenantId },
-      {
-        $set: {
-          ...(name && { name }),
-          ...(theme && { theme }),
-          ...(currency && { currency }),
-          ...(status && { status }),
-        },
-      },
-      { new: true }
-    );
+    const tenant = await Tenant.findOne({ tenantId });
 
     if (!tenant) return res.status(404).json({ message: "Tenant not found" });
+    if (name) tenant.name = name;
+    if (theme) tenant.theme = theme;
+    if (currency) tenant.currency = currency;
+    if (status) tenant.status = status;
+    if (type) {
+      tenant.type = type;
+      const typeConfig = getTenantTypeConfig(type);
+      tenant.contributionTypes = typeConfig.contributionTypes;
+      tenant.expenseTypes = typeConfig.expenseTypes;
+    }
+    await tenant.save();
 
     res.json({ message: "Tenant updated successfully", tenant });
   } catch (err) {

@@ -20,6 +20,10 @@ router.get("/stats", verifyToken, async (req, res) => {
 
     tenantId = tenantId.trim();
 
+    if (req.user.userType !== "admin" && req.user.userType !== "super") {
+      return res.status(403).json({ error: "Only tenant managers can view dashboard statistics." });
+    }
+
     // Confirm tenant exists
     const tenant = await Tenant.findOne({ $or: [{ tenantId }, { name: tenantId }] })
       .select("tenantId")

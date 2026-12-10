@@ -3,11 +3,14 @@ const express = require("express");
 const router = express.Router();
 const User = require("../models/user");
 const Tenant = require("../models/tenantModel");
+const { ensureTenantDefaults } = require("../config/tenantTypes");
 const { verifyToken, requireSuperUser } = require("../middleware/authMiddleware");
 
 // Super user dashboard stats
 router.get("/super-stats", verifyToken, requireSuperUser, async (req, res) => {
   try {
+    const tenantDocuments = await Tenant.find({});
+    await Promise.all(tenantDocuments.map((tenant) => ensureTenantDefaults(tenant, Tenant)));
     const [totalTenants, totalUsers, tenantsWithCounts] = await Promise.all([
       Tenant.countDocuments(),
       User.countDocuments(),
@@ -27,6 +30,10 @@ router.get("/super-stats", verifyToken, requireSuperUser, async (req, res) => {
           $project: {
             name: 1,
             tenantId: 1,
+            slug: 1,
+            type: 1,
+            contributionTypes: 1,
+            expenseTypes: 1,
             currency: { $ifNull: ["$currency", "Kshs"] },
             theme: 1,
             status: { $ifNull: ["$status", "active"] },

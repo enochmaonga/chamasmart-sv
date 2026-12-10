@@ -1,6 +1,8 @@
 const express = require("express");
 const router = express.Router();
 const Expense = require("../models/expense");
+const Tenant = require("../models/tenantModel");
+const { ensureTenantDefaults } = require("../config/tenantTypes");
 const { verifyToken } = require("../middleware/authMiddleware");
 
 // POST /api/expense
@@ -16,6 +18,13 @@ router.post("/", verifyToken, async (req, res) => {
 
     if (req.user.userType !== "super" && req.user.tenantId !== tenantId) {
       return res.status(403).json({ error: "Access denied. Cannot record expenses for another tenant." });
+    }
+
+    const tenant = await Tenant.findOne({ tenantId });
+    if (!tenant) return res.status(404).json({ error: "Tenant not found." });
+    await ensureTenantDefaults(tenant, Tenant);
+    if (!tenant.expenseTypes.some((type) => type.code === expenseType)) {
+      return res.status(400).json({ error: "Invalid expense type for this tenant." });
     }
 
     const parsedAmount = parseFloat(amount);
@@ -101,6 +110,13 @@ router.put("/:id", verifyToken, async (req, res) => {
 
     if (req.user.userType !== "super" && req.user.tenantId !== tenantId) {
       return res.status(403).json({ error: "Access denied." });
+    }
+
+    const tenant = await Tenant.findOne({ tenantId });
+    if (!tenant) return res.status(404).json({ error: "Tenant not found." });
+    await ensureTenantDefaults(tenant, Tenant);
+    if (expenseType && !tenant.expenseTypes.some((type) => type.code === expenseType)) {
+      return res.status(400).json({ error: "Invalid expense type for this tenant." });
     }
 
     const expense = await Expense.findOne({ _id: id, tenantId });

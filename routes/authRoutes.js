@@ -4,6 +4,7 @@ const User = require('../models/user');
 const Tenant = require('../models/tenantModel');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
+const { ensureTenantDefaults } = require('../config/tenantTypes');
 
 function escapeRegex(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -58,13 +59,13 @@ router.post('/login', async (req, res) => {
 
         // If normal tenant user, confirm tenant exists and attach tenantId
         if (user.userType !== 'super') {
-            const tenant = await Tenant.findOne({ tenantId: user.tenantId })
-                .select('tenantId')
-                .lean();
+            const tenant = await Tenant.findOne({ tenantId: user.tenantId });
             if (!tenant) {
                 return res.status(404).json({ success: false, message: 'Tenant not found' });
             }
+            await ensureTenantDefaults(tenant, Tenant);
             tokenPayload.tenantId = tenant.tenantId;
+            tokenPayload.tenantSlug = tenant.slug || tenant.tenantId;
         }
 
         const token = jwt.sign(
@@ -78,6 +79,7 @@ router.post('/login', async (req, res) => {
             message: `${user.userType === 'super' ? 'Super user' : 'User'} logged in successfully`,
             user: userData,
             tenantId: tokenPayload.tenantId,
+            tenantSlug: tokenPayload.tenantSlug,
             accessToken: token,
         });
 

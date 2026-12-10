@@ -15,9 +15,15 @@ const monthlySchema = new mongoose.Schema({
   December: { type: Number, default: 0 },
 }, { _id: false });
 
+const typedContributionSchema = new mongoose.Schema({
+  type: { type: String, required: true },
+  monthly: { type: monthlySchema, default: () => ({}) },
+}, { _id: false });
+
 const contributionYearSchema = new mongoose.Schema({
   year: { type: Number, required: true },
-  monthly: { type: monthlySchema, default: () => ({}) }
+  monthly: { type: monthlySchema, default: () => ({}) },
+  byType: { type: [typedContributionSchema], default: [] },
 }, { _id: false });
 
 const contributionSchema = new mongoose.Schema({
