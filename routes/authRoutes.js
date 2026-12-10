@@ -1,10 +1,16 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const User = require('../models/user');
 const Tenant = require('../models/tenantModel');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { ensureTenantDefaults } = require('../config/tenantTypes');
+const PASSWORD_CHANGE_TOKEN_TTL_MS = 15 * 60 * 1000;
+
+function hashPasswordChangeToken(token) {
+    return crypto.createHash('sha256').update(token).digest('hex');
+}
 
 function escapeRegex(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -37,6 +43,17 @@ router.post('/login', async (req, res) => {
             return res.status(401).json({ success: false, message: `No user found with email "${cleanEmail}"` });
         }
 
+        if (user.state && user.state.toLowerCase() !== 'active') {
+            return res.status(403).json({ success: false, message: 'Your account is inactive. Contact an administrator.' });
+        }
+
+        if (user.mustChangePassword && !user.password) {
+            return res.status(401).json({
+                success: false,
+                message: 'This temporary password has already been used. Ask your tenant administrator for a new one.',
+            });
+        }
+
         // Validate password
         const isMatch = await bcrypt.compare(password, user.password || '');
         if (!isMatch) {
@@ -48,6 +65,11 @@ router.post('/login', async (req, res) => {
             password: _password,
             resetPasswordToken: _resetToken,
             resetPasswordExpires: _resetExpires,
+            mustChangePassword: _mustChangePassword,
+            temporaryPasswordExpiresAt: _temporaryPasswordExpiresAt,
+            passwordChangeTokenHash: _passwordChangeTokenHash,
+            passwordChangeTokenExpiresAt: _passwordChangeTokenExpiresAt,
+            passwordChangeTemporaryHash: _passwordChangeTemporaryHash,
             ...userData
         } = user;
 
@@ -66,6 +88,62 @@ router.post('/login', async (req, res) => {
             await ensureTenantDefaults(tenant, Tenant);
             tokenPayload.tenantId = tenant.tenantId;
             tokenPayload.tenantSlug = tenant.slug || tenant.tenantId;
+        }
+
+        if (user.mustChangePassword) {
+            if (
+                !user.temporaryPasswordExpiresAt ||
+                user.temporaryPasswordExpiresAt <= new Date()
+            ) {
+                return res.status(401).json({
+                    success: false,
+                    message: 'This temporary password has expired. Ask your tenant administrator for a new one.',
+                });
+            }
+
+            const passwordChangeToken = crypto.randomBytes(32).toString('hex');
+            const passwordChangeTokenExpiresAt = new Date(Date.now() + PASSWORD_CHANGE_TOKEN_TTL_MS);
+            const consumedUser = await User.findOneAndUpdate(
+                {
+                    _id: user._id,
+                    password: user.password,
+                    mustChangePassword: true,
+                    temporaryPasswordExpiresAt: { $gt: new Date() },
+                    state: { $ne: 'Inactive' },
+                },
+                {
+                    $unset: { password: 1, temporaryPasswordExpiresAt: 1 },
+                    $set: {
+                        passwordChangeTemporaryHash: user.password,
+                        passwordChangeTokenHash: hashPasswordChangeToken(passwordChangeToken),
+                        passwordChangeTokenExpiresAt,
+                    },
+                },
+                { new: true }
+            ).select('_id');
+
+            if (!consumedUser) {
+                return res.status(401).json({
+                    success: false,
+                    message: 'This temporary password has already been used. Ask your tenant administrator for a new one.',
+                });
+            }
+
+            return res.json({
+                success: true,
+                requiresPasswordChange: true,
+                passwordChangeToken,
+                user: {
+                    _id: user._id,
+                    email: user.email,
+                    firstName: user.firstName,
+                    lastName: user.lastName,
+                    userType: user.userType,
+                    state: user.state,
+                },
+                tenantId: tokenPayload.tenantId,
+                tenantSlug: tokenPayload.tenantSlug,
+            });
         }
 
         const token = jwt.sign(

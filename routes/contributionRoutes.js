@@ -139,7 +139,8 @@ router.get("/", verifyToken, async (req, res) => {
       return res.status(403).json({ error: "Access denied. Cannot view contributions for another tenant." });
     }
 
-    if (req.user.userType === "user") {
+    const isMemberAccount = ["user", "treasurer"].includes(req.user.userType);
+    if (isMemberAccount) {
       const member = await User.findOne({ _id: req.user.id, tenantId })
         .select("memberNumber")
         .lean();
@@ -159,7 +160,7 @@ router.get("/", verifyToken, async (req, res) => {
         { firstName: 1, lastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
       ).lean();
       if (!result) {
-        if (req.user.userType === "user") {
+        if (isMemberAccount) {
           return res.status(200).json({ data: null });
         }
         return res.status(404).json({ error: "No contribution found." });
@@ -198,14 +199,21 @@ router.get("/", verifyToken, async (req, res) => {
         { firstName: 1, lastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
       ).lean();
       if (!result) {
-        if (req.user.userType === "user") {
+        if (isMemberAccount) {
           return res.status(200).json({ data: null });
         }
         return res.status(404).json({ error: "No contribution found." });
       }
 
       const yearData = result.contributions.find(c => c.year === parsedYear);
-      return res.status(200).json({ data: { ...result, contributions: yearData ? [yearData] : [] } });
+      return res.status(200).json({
+        data: {
+          ...result,
+          monthly: yearData?.monthly || {},
+          typeAmounts: yearData?.byType || [],
+          contributions: yearData ? [yearData] : [],
+        },
+      });
     }
 
     // CASE 4: All members for given year (all months)

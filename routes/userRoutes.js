@@ -8,10 +8,18 @@ const sendEmail = require('../utils/sendEmail');
 const User = require('../models/user');
 const { verifyToken } = require('../middleware/authMiddleware');
 const mongoose = require('mongoose');
+const { getPasswordPolicyError } = require('../utils/passwordPolicy');
 
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
+const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const GENERIC_FORGOT_MESSAGE =
   'If an account matches those details, a password reset link has been sent to your email.';
+const PASSWORD_CHARSETS = [
+  'ABCDEFGHJKLMNPQRSTUVWXYZ',
+  'abcdefghijkmnopqrstuvwxyz',
+  '23456789',
+  '!@#$%&*+-=?',
+];
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -19,6 +27,24 @@ function escapeRegex(value) {
 
 function hashResetToken(rawToken) {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function generateTemporaryPassword() {
+  const characters = PASSWORD_CHARSETS.map((charset) =>
+    charset[crypto.randomInt(charset.length)]
+  );
+  const allCharacters = PASSWORD_CHARSETS.join('');
+
+  while (characters.length < 20) {
+    characters.push(allCharacters[crypto.randomInt(allCharacters.length)]);
+  }
+
+  for (let index = characters.length - 1; index > 0; index -= 1) {
+    const swapIndex = crypto.randomInt(index + 1);
+    [characters[index], characters[swapIndex]] = [characters[swapIndex], characters[index]];
+  }
+
+  return characters.join('');
 }
 
 function buildClientUrl(path) {
@@ -110,14 +136,47 @@ async function issuePasswordReset(user, { allowLocalFallback = false } = {}) {
 }
 
 // Register user
-router.post('/register', async (req, res) => {
-  const { tenantId, firstName, middleName, lastName, email, phoneNumber, userType = 'user' } = req.body;
+router.post('/register', verifyToken, async (req, res) => {
+  const {
+    tenantId: requestedTenantId,
+    firstName,
+    middleName,
+    lastName,
+    email,
+    phoneNumber,
+    password,
+    userType = 'user',
+  } = req.body;
 
-  if (!tenantId) return res.status(400).json({ message: 'tenantId is required' });
+  if (!req.user || !['admin', 'super'].includes(req.user.userType)) {
+    return res.status(403).json({ message: 'Only tenant administrators can create users.' });
+  }
+
+  const tenantId = req.user.userType === 'super' ? requestedTenantId : req.user.tenantId;
+  if (
+    typeof tenantId !== 'string' ||
+    !tenantId.trim() ||
+    (req.user.userType !== 'super' && requestedTenantId !== tenantId)
+  ) {
+    return res.status(403).json({ message: 'You cannot create users for this tenant.' });
+  }
+
+  const passwordError = getPasswordPolicyError(password);
+  if (passwordError) return res.status(400).json({ message: passwordError });
+  if (!['user', 'admin', 'treasurer'].includes(userType)) {
+    return res.status(400).json({ message: 'User role must be Member, Treasurer, or Admin.' });
+  }
+  if (!email || typeof email !== 'string' || !email.trim().includes('@')) {
+    return res.status(400).json({ message: 'Please provide a valid email address.' });
+  }
 
   try {
+    const cleanEmail = email.trim().toLowerCase();
     // Check if user already exists under this tenant
-    const existingUser = await User.findOne({ email, tenantId });
+    const existingUser = await User.findOne({
+      tenantId,
+      email: { $regex: new RegExp(`^${escapeRegex(cleanEmail)}$`, 'i') },
+    });
     if (existingUser) return res.status(409).json({ message: 'User already exists' });
 
     // Get or create tenant-specific counter for memberNumber
@@ -135,27 +194,25 @@ router.post('/register', async (req, res) => {
       firstName,
       middleName,
       lastName,
-      email,
+      email: cleanEmail,
       phoneNumber,
       userType,
       memberNumber,
+      password: await bcrypt.hash(password, 12),
+      mustChangePassword: true,
+      temporaryPasswordExpiresAt: new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS),
       createdAt: new Date(),
     });
 
-await newUser.save();
+    await newUser.save();
 
-// Send password setup email
-const token = jwt.sign({ email, tenantId }, process.env.JWT_SECRET, { expiresIn: '24h' });
-const link = `https://chamasmart.vercel.app/set-password?token=${token}`;
-await sendEmail(email, 'Set Your Password', `Click here to set your password: ${link}`);
-
-res.status(201).json({
-  message: 'User created and email sent.',
-  memberNumber
-});
-
+    res.status(201).json({
+      message: 'User created. Share the temporary password securely; it can be used once and expires in 7 days.',
+      memberNumber,
+      temporaryPasswordExpiresAt: newUser.temporaryPasswordExpiresAt,
+    });
   } catch (error) {
-    console.error(error);
+    console.error('Error registering user:', error.message);
     res.status(500).json({ message: 'Error registering user', error: error.message });
   }
 });
@@ -163,21 +220,100 @@ res.status(201).json({
 // Set password
 router.post('/set-password', async (req, res) => {
   const { token, password } = req.body;
+  const passwordError = getPasswordPolicyError(password);
+  if (passwordError) return res.status(400).json({ message: passwordError });
+
+  let decoded;
+  try {
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
+  } catch (err) {
+    return res.status(400).json({ message: 'Invalid or expired token' });
+  }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
     const { email, tenantId } = decoded;
+    const user = await User.findOneAndUpdate(
+      { email, tenantId, password: null },
+      {
+        $set: {
+          password: await bcrypt.hash(password, 12),
+          mustChangePassword: false,
+          temporaryPasswordExpiresAt: null,
+          passwordChangeTemporaryHash: null,
+          passwordChangeTokenHash: null,
+          passwordChangeTokenExpiresAt: null,
+        },
+      },
+      { new: true }
+    ).select('_id');
 
+    if (!user) {
+      return res.status(400).json({ message: 'This password setup link was already used or is invalid.' });
+    }
 
-    const user = await User.findOne({ email, tenantId });
-    if (!user) return res.status(404).json({ message: 'User not found' });
-
-    user.password = await bcrypt.hash(password, 10);
-    await user.save();
-
-    res.json({ message: 'Password set successfully' });
+    return res.json({ message: 'Password set successfully' });
   } catch (err) {
-    res.status(400).json({ message: 'Invalid or expired token' });
+    console.error('Set password error:', err);
+    return res.status(500).json({ message: 'Unable to set password. Please try again.' });
+  }
+});
+
+router.post('/complete-password-change', async (req, res) => {
+  const { token, password } = req.body;
+  const passwordError = getPasswordPolicyError(password);
+  if (passwordError) return res.status(400).json({ message: passwordError });
+  if (typeof token !== 'string' || !token.trim()) {
+    return res.status(400).json({ message: 'A valid one-time password change token is required.' });
+  }
+
+  try {
+    const challengeQuery = {
+      passwordChangeTokenHash: hashResetToken(token.trim()),
+      passwordChangeTokenExpiresAt: { $gt: new Date() },
+      mustChangePassword: true,
+    };
+    const changeSession = await User.findOne(challengeQuery)
+      .select('_id passwordChangeTemporaryHash')
+      .lean();
+
+    if (!changeSession) {
+      return res.status(400).json({
+        message: 'This password change session is invalid or expired. Ask your tenant administrator for a new temporary password.',
+      });
+    }
+
+    if (
+      changeSession.passwordChangeTemporaryHash &&
+      await bcrypt.compare(password, changeSession.passwordChangeTemporaryHash)
+    ) {
+      return res.status(400).json({ message: 'Choose a password different from the temporary password.' });
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
+      { ...challengeQuery, _id: changeSession._id },
+      {
+        $set: {
+          password: await bcrypt.hash(password, 12),
+          mustChangePassword: false,
+          temporaryPasswordExpiresAt: null,
+          passwordChangeTemporaryHash: null,
+          passwordChangeTokenHash: null,
+          passwordChangeTokenExpiresAt: null,
+        },
+      },
+      { new: true }
+    ).select('_id');
+
+    if (!updatedUser) {
+      return res.status(400).json({
+        message: 'This password change session is invalid or expired. Ask your tenant administrator for a new temporary password.',
+      });
+    }
+
+    return res.json({ success: true, message: 'Password changed. Sign in with your new password.' });
+  } catch (err) {
+    console.error('Complete password change error:', err);
+    return res.status(500).json({ message: 'Unable to change password. Please try again.' });
   }
 });
 
@@ -294,9 +430,8 @@ router.post('/reset-password', async (req, res) => {
       return res.status(400).json({ message: 'A valid password reset token is required.' });
     }
 
-    if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
-      return res.status(400).json({ message: 'New password must be at least 6 characters long.' });
-    }
+    const passwordError = getPasswordPolicyError(newPassword);
+    if (passwordError) return res.status(400).json({ message: passwordError });
 
     const user = await User.findOne({
       resetPasswordToken: hashResetToken(token.trim()),
@@ -309,7 +444,12 @@ router.post('/reset-password', async (req, res) => {
       });
     }
 
-    user.password = await bcrypt.hash(newPassword, 10);
+    user.password = await bcrypt.hash(newPassword, 12);
+    user.mustChangePassword = false;
+    user.temporaryPasswordExpiresAt = null;
+    user.passwordChangeTemporaryHash = null;
+    user.passwordChangeTokenHash = null;
+    user.passwordChangeTokenExpiresAt = null;
     user.resetPasswordToken = null;
     user.resetPasswordExpires = null;
     await user.save();
@@ -324,6 +464,57 @@ router.post('/reset-password', async (req, res) => {
   }
 });
 
+router.post('/users/:id/temporary-password', verifyToken, async (req, res) => {
+  if (!req.user || !['admin', 'super'].includes(req.user.userType)) {
+    return res.status(403).json({ message: 'Only tenant administrators can issue temporary passwords.' });
+  }
+
+  const tenantId = req.user.userType === 'super' ? req.body.tenantId : req.user.tenantId;
+  if (
+    typeof tenantId !== 'string' ||
+    !tenantId.trim() ||
+    (req.user.userType !== 'super' && req.body.tenantId && req.body.tenantId !== tenantId)
+  ) {
+    return res.status(403).json({ message: 'You cannot reset passwords for this tenant.' });
+  }
+
+  try {
+    const user = await User.findOne({
+      tenantId,
+      $or: [
+        { _id: mongoose.Types.ObjectId.isValid(req.params.id) ? req.params.id : null },
+        { memberNumber: req.params.id },
+      ],
+    });
+
+    if (!user) return res.status(404).json({ message: 'Member not found.' });
+    if (user.state && user.state.toLowerCase() !== 'active') {
+      return res.status(400).json({ message: 'Activate this member before issuing a temporary password.' });
+    }
+
+    const temporaryPassword = generateTemporaryPassword();
+    const temporaryPasswordExpiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS);
+    user.password = await bcrypt.hash(temporaryPassword, 12);
+    user.mustChangePassword = true;
+    user.temporaryPasswordExpiresAt = temporaryPasswordExpiresAt;
+    user.passwordChangeTemporaryHash = null;
+    user.passwordChangeTokenHash = null;
+    user.passwordChangeTokenExpiresAt = null;
+    user.resetPasswordToken = null;
+    user.resetPasswordExpires = null;
+    await user.save();
+
+    return res.json({
+      success: true,
+      temporaryPassword,
+      expiresAt: temporaryPasswordExpiresAt,
+    });
+  } catch (err) {
+    console.error('Issue temporary password error:', err);
+    return res.status(500).json({ message: 'Unable to issue a temporary password.' });
+  }
+});
+
 
 // Get all users
 router.get('/users', verifyToken, async (req, res) => {
@@ -335,7 +526,7 @@ router.get('/users', verifyToken, async (req, res) => {
 
   try {
     const users = await User.find({ tenantId })
-      .select('-password -resetPasswordToken -resetPasswordExpires')
+      .select('-password -resetPasswordToken -resetPasswordExpires -passwordChangeTemporaryHash -passwordChangeTokenHash -passwordChangeTokenExpiresAt -temporaryPasswordExpiresAt')
       .lean();
     res.json(users);
   } catch (err) {
@@ -415,7 +606,7 @@ router.patch('/users/:id/suspend', verifyToken, async (req, res) => {
       query,
       { state: 'Inactive' },
       { new: true }
-    );
+    ).select('-password -resetPasswordToken -resetPasswordExpires -passwordChangeTemporaryHash -passwordChangeTokenHash -passwordChangeTokenExpiresAt -temporaryPasswordExpiresAt');
 
     if (!user) return res.status(404).json({ message: 'User not found' });
 
@@ -444,7 +635,7 @@ router.patch('/users/:id/activate', verifyToken, async (req, res) => {
       query,
       { state: 'Active' },
       { new: true }
-    );
+    ).select('-password -resetPasswordToken -resetPasswordExpires -passwordChangeTemporaryHash -passwordChangeTokenHash -passwordChangeTokenExpiresAt -temporaryPasswordExpiresAt');
 
     if (!user) return res.status(404).json({ message: 'User not found' });
 
@@ -477,7 +668,8 @@ router.patch('/users/:id', verifyToken, async (req, res) => {
       ]
     };
 
-    const user = await User.findOneAndUpdate(query, { $set: updates }, { new: true });
+    const user = await User.findOneAndUpdate(query, { $set: updates }, { new: true })
+      .select('-password -resetPasswordToken -resetPasswordExpires -passwordChangeTemporaryHash -passwordChangeTokenHash -passwordChangeTokenExpiresAt -temporaryPasswordExpiresAt');
 
     if (!user) return res.status(404).json({ message: 'User not found' });
 

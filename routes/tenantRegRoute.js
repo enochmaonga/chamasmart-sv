@@ -5,6 +5,8 @@ const User = require("../models/user");
 const Counter = require("../models/counter");
 const bcrypt = require("bcrypt");
 const { requireSuperUser, verifyToken } = require("../middleware/authMiddleware");
+const { getPasswordPolicyError } = require("../utils/passwordPolicy");
+const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const {
   getTenantTypeConfig,
   createTenantSlugBase,
@@ -151,6 +153,10 @@ router.post("/:tenantId/admin", verifyToken, requireSuperUser, async (req, res) 
   if (!email || !firstName || !lastName || !password) {
     return res.status(400).json({ message: "First name, last name, email, and password are required" });
   }
+  const passwordError = getPasswordPolicyError(password);
+  if (passwordError) {
+    return res.status(400).json({ message: passwordError });
+  }
 
   try {
     const tenant = await Tenant.findOne({ tenantId });
@@ -158,7 +164,8 @@ router.post("/:tenantId/admin", verifyToken, requireSuperUser, async (req, res) 
       return res.status(404).json({ message: "Tenant not found" });
     }
 
-    const existingUser = await User.findOne({ email, tenantId });
+    const cleanEmail = email.trim().toLowerCase();
+    const existingUser = await User.findOne({ email: cleanEmail, tenantId });
     if (existingUser) {
       return res.status(409).json({ message: "An admin or user with this email already exists for this tenant" });
     }
@@ -170,24 +177,34 @@ router.post("/:tenantId/admin", verifyToken, requireSuperUser, async (req, res) 
     );
 
     const memberNumber = `MN${String(counter.value).padStart(3, '0')}`;
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(password, 12);
 
     const newAdmin = new User({
       tenantId,
       firstName,
       lastName,
-      email,
+      email: cleanEmail,
       phoneNumber: phoneNumber || "",
       password: hashedPassword,
       userType: 'admin',
       memberNumber,
       state: 'Active',
+      mustChangePassword: true,
+      temporaryPasswordExpiresAt: new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS),
       createdAt: new Date(),
     });
 
     await newAdmin.save();
 
-    const { password: _, ...adminData } = newAdmin.toObject();
+    const {
+      password: _password,
+      resetPasswordToken: _resetPasswordToken,
+      resetPasswordExpires: _resetPasswordExpires,
+      passwordChangeTemporaryHash: _passwordChangeTemporaryHash,
+      passwordChangeTokenHash: _passwordChangeTokenHash,
+      passwordChangeTokenExpiresAt: _passwordChangeTokenExpiresAt,
+      ...adminData
+    } = newAdmin.toObject();
     res.status(201).json({ message: "Tenant admin created successfully", admin: adminData });
   } catch (err) {
     console.error("Error creating tenant admin:", err);

@@ -9,6 +9,8 @@ dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 const User = require('../models/user');
 const Tenant = require('../models/tenantModel');
+const { getPasswordPolicyError } = require('../utils/passwordPolicy');
+const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/chamasmart';
 
@@ -55,13 +57,18 @@ async function createSuperAdmin() {
   const lastNameArg = getArg('lastName');
 
   const email = emailArg || (await question('Enter Super Admin Email', 'maongaenoch@yahoo.com'));
-  const password = passwordArg || (await question('Enter Super Admin Password', 'Admin@12345'));
+  const password = passwordArg || (await question('Enter Super Admin Password'));
   const firstName = firstNameArg || (await question('First Name', 'Enoch'));
   const lastName = lastNameArg || (await question('Last Name', 'Mokua'));
   const phoneNumber = await question('Phone Number', '0722737989');
 
-  if (!email || !password) {
-    console.error('❌ Email and password are required.');
+  if (!email) {
+    console.error('❌ Email is required.');
+    process.exit(1);
+  }
+  const passwordError = getPasswordPolicyError(password);
+  if (passwordError) {
+    console.error(`❌ ${passwordError}`);
     process.exit(1);
   }
 
@@ -85,7 +92,7 @@ async function createSuperAdmin() {
     }
 
     // 2. Hash password
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(password, 12);
 
     // 3. Find or create Super User
     let user = await User.findOne({ email: email.toLowerCase() });
@@ -93,6 +100,13 @@ async function createSuperAdmin() {
     if (user) {
       user.userType = 'super';
       user.password = hashedPassword;
+      user.mustChangePassword = true;
+      user.temporaryPasswordExpiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS);
+      user.passwordChangeTemporaryHash = null;
+      user.passwordChangeTokenHash = null;
+      user.passwordChangeTokenExpiresAt = null;
+      user.resetPasswordToken = null;
+      user.resetPasswordExpires = null;
       user.tenantId = 'TN000';
       user.state = 'Active';
       user.firstName = firstName;
@@ -108,6 +122,9 @@ async function createSuperAdmin() {
         email: email.toLowerCase(),
         phoneNumber,
         password: hashedPassword,
+        mustChangePassword: true,
+        temporaryPasswordExpiresAt: new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS),
+        passwordChangeTemporaryHash: null,
         memberNumber: 'SUPER001',
         userType: 'super',
         state: 'Active',
@@ -120,7 +137,7 @@ async function createSuperAdmin() {
     console.log('---------------------------------------------');
     console.log(' Credentials:');
     console.log(`   Email:    ${email}`);
-    console.log(`   Password: ${password}`);
+    console.log('   Password: temporary password entered during setup (change it at first sign-in)');
     console.log(`   Role:     super`);
     console.log(`   TenantId: TN000`);
     console.log('---------------------------------------------');

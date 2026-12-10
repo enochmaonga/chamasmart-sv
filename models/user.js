@@ -7,10 +7,15 @@ const userSchema = new mongoose.Schema({
   email: { type: String, required: true },
   phoneNumber: String,
   password: String,
+  mustChangePassword: { type: Boolean, default: false },
+  temporaryPasswordExpiresAt: { type: Date, default: null },
+  passwordChangeTemporaryHash: { type: String, default: null },
+  passwordChangeTokenHash: { type: String, default: null },
+  passwordChangeTokenExpiresAt: { type: Date, default: null },
   memberNumber: { type: String, required: true },
   userType: {
     type: String,
-    enum: ['user', 'admin', 'super'],
+    enum: ['user', 'admin', 'treasurer', 'super'],
     default: 'user',
   },
   state: {
@@ -32,6 +37,7 @@ userSchema.index({ tenantId: 1, email: 1 }, { unique: true });
 // Speed up login, password reset, and member name lookups
 userSchema.index({ email: 1 });
 userSchema.index({ resetPasswordToken: 1 }, { sparse: true });
+userSchema.index({ passwordChangeTokenHash: 1 }, { sparse: true });
 userSchema.index({ tenantId: 1, firstName: 1 });
 
 module.exports = mongoose.model('User', userSchema);

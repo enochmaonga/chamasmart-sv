@@ -7,6 +7,8 @@ const path = require('path');
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 const User = require('../models/user');
+const { getPasswordPolicyError } = require('../utils/passwordPolicy');
+const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/chamasmart';
 
@@ -45,11 +47,12 @@ async function resetUserPassword() {
     }
 
     if (!newPassword) {
-      newPassword = await ask(rl, 'New Password (min 6 characters)');
+      newPassword = await ask(rl, 'New Temporary Password (12+ characters, upper/lowercase, number, symbol)');
     }
 
-    if (!newPassword || newPassword.length < 6) {
-      console.error('❌ Password must be at least 6 characters long.');
+    const passwordError = getPasswordPolicyError(newPassword);
+    if (passwordError) {
+      console.error(`❌ ${passwordError}`);
       process.exitCode = 1;
       return;
     }
@@ -87,12 +90,17 @@ async function resetUserPassword() {
     }
 
     const user = matches[0];
-    user.password = await bcrypt.hash(newPassword, 10);
+    user.password = await bcrypt.hash(newPassword, 12);
+    user.mustChangePassword = true;
+    user.temporaryPasswordExpiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS);
+    user.passwordChangeTemporaryHash = null;
+    user.passwordChangeTokenHash = null;
+    user.passwordChangeTokenExpiresAt = null;
     user.resetPasswordToken = null;
     user.resetPasswordExpires = null;
     await user.save();
 
-    console.log(`✅ Password updated for ${user.email} (tenant: ${user.tenantId}, member: ${user.memberNumber}).`);
+    console.log(`✅ Temporary password set for ${user.email} (tenant: ${user.tenantId}, member: ${user.memberNumber}).`);
   } catch (err) {
     console.error('❌ Failed to reset password:', err.message);
     process.exitCode = 1;

@@ -12,6 +12,7 @@ const authRoutes = require('./routes/authRoutes');
 const contributionRoutes = require('./routes/contributionRoutes');
 const tenantRegRoute = require('./routes/tenantRegRoute');
 const dashboardRoutes = require('./routes/dashboardRoutes');
+const caseRoutes = require('./routes/caseRoutes');
 const expenseRoute = require('./routes/expenseRoute');
 const superUserDashboardRoute = require('./routes/superUserDashboardRoute');
 
@@ -65,6 +66,7 @@ app.use('/api', userRoutes);
 app.use('/api', authRoutes);
 app.use('/api/contributions', contributionRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/cases', caseRoutes);
 app.use('/api/tenants', tenantRegRoute);
 app.use('/api/expense', expenseRoute);
 app.use('/api/superuser', superUserDashboardRoute);
