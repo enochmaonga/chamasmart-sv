@@ -11,6 +11,7 @@ const tenantSchema = new mongoose.Schema({
   },
   contributionTypes: [{ type: String }],
   expenseTypes: [{ code: String, label: String }],
+  caseCategories: { type: [String], default: [] },
   theme: {
     primaryColor: { type: String, default: "#616161" },
     accentColor: { type: String, default: "#666666" },

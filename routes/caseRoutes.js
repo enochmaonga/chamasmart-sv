@@ -3,11 +3,13 @@ const mongoose = require("mongoose");
 const Case = require("../models/caseModel");
 const CaseContribution = require("../models/caseContribution");
 const Counter = require("../models/counter");
+const Tenant = require("../models/tenantModel");
 const User = require("../models/user");
 const { verifyToken } = require("../middleware/authMiddleware");
 
 const router = express.Router();
-const CASE_CATEGORIES = ["death", "sickness", "birthday", "custom"];
+const CASE_CATEGORIES = [ "sickness", "birthday", "custom"];
+const STANDARD_CASE_CATEGORY_LABELS = ["sickness", "birthday"];
 
 function canManageCases(req) {
   return ["admin", "treasurer"].includes(req.user?.userType);
@@ -36,7 +38,11 @@ router.get("/", verifyToken, async (req, res) => {
         .json({ error: forbidden ? "Access denied to tenant cases." : "A valid tenant is required." });
     }
 
-    const cases = await Case.find({ tenantId }).sort({ caseNumber: -1 }).lean();
+    const [tenant, cases] = await Promise.all([
+      Tenant.findOne({ tenantId }).select("caseCategories").lean(),
+      Case.find({ tenantId }).sort({ caseNumber: -1 }).lean(),
+    ]);
+    if (!tenant) return res.status(404).json({ error: "Tenant not found." });
     const caseIds = cases.map((item) => item._id);
     const [totals, memberTotals] = await Promise.all([
       CaseContribution.aggregate([
@@ -77,6 +83,7 @@ router.get("/", verifyToken, async (req, res) => {
     );
 
     return res.json({
+      caseCategories: tenant.caseCategories || [],
       cases: cases.map((item) => {
         const total = totalsByCase.get(item._id.toString());
         return {
@@ -90,6 +97,52 @@ router.get("/", verifyToken, async (req, res) => {
   } catch (error) {
     console.error("Error fetching cases:", error);
     return res.status(500).json({ error: "Unable to fetch cases." });
+  }
+});
+
+router.put("/categories", verifyToken, async (req, res) => {
+  if (req.user.userType !== "admin") {
+    return res.status(403).json({ error: "Only tenant admins can manage case categories." });
+  }
+  const categories = req.body?.categories;
+  if (!Array.isArray(categories)) {
+    return res.status(400).json({ error: "Categories must be provided as a list." });
+  }
+
+  const normalizedCategories = [];
+  const seenCategories = new Set(STANDARD_CASE_CATEGORY_LABELS);
+  for (const value of categories) {
+    if (typeof value !== "string") {
+      return res.status(400).json({ error: "Each category must be a text value." });
+    }
+
+    const category = value.trim();
+    const normalized = category.toLocaleLowerCase();
+    if (!category || category.length > 40) {
+      return res.status(400).json({ error: "Custom categories must be between 1 and 40 characters." });
+    }
+    if (seenCategories.has(normalized)) {
+      return res.status(400).json({ error: `Category "${category}" already exists.` });
+    }
+    if (normalizedCategories.length >= 30) {
+      return res.status(400).json({ error: "A tenant can have up to 30 custom case categories." });
+    }
+
+    seenCategories.add(normalized);
+    normalizedCategories.push(category);
+  }
+
+  try {
+    const tenant = await Tenant.findOneAndUpdate(
+      { tenantId: req.user.tenantId },
+      { $set: { caseCategories: normalizedCategories } },
+      { new: true, runValidators: true }
+    ).select("caseCategories");
+    if (!tenant) return res.status(404).json({ error: "Tenant not found." });
+    return res.json({ caseCategories: tenant.caseCategories || [] });
+  } catch (error) {
+    console.error("Error updating case categories:", error);
+    return res.status(500).json({ error: "Unable to update case categories." });
   }
 });
 
@@ -157,6 +210,14 @@ router.post("/", verifyToken, async (req, res) => {
     }
 
     const tenantId = req.user.tenantId;
+    if (category === "custom") {
+      const tenant = await Tenant.findOne({ tenantId }).select("caseCategories").lean();
+      if (!tenant) return res.status(404).json({ error: "Tenant not found." });
+      const configuredCategories = (tenant?.caseCategories || []).map((item) => item.toLocaleLowerCase());
+      if (!configuredCategories.includes(customCategory.toLocaleLowerCase())) {
+        return res.status(400).json({ error: "Choose a configured case category." });
+      }
+    }
     const counter = await Counter.findOneAndUpdate(
       { tenantId, name: "caseNumber" },
       { $inc: { value: 1 } },
@@ -201,6 +262,8 @@ router.get("/:caseId", verifyToken, async (req, res) => {
       tenantId,
     }).lean();
     if (!caseRecord) return res.status(404).json({ error: "Case not found." });
+    const tenant = await Tenant.findOne({ tenantId }).select("caseCategories").lean();
+    if (!tenant) return res.status(404).json({ error: "Tenant not found." });
 
     const [summary, payments] = await Promise.all([
       CaseContribution.aggregate([
@@ -230,6 +293,7 @@ router.get("/:caseId", verifyToken, async (req, res) => {
       : payments.reduce((sum, payment) => sum + payment.amount, 0);
     return res.json({
       case: caseRecord,
+      caseCategories: tenant.caseCategories || [],
       totalCollected: summary[0]?.totalCollected || 0,
       contributorCount: summary[0]?.members.length || 0,
       myContribution: ownTotal,
@@ -320,6 +384,10 @@ router.patch("/:caseId", verifyToken, async (req, res) => {
       tenantId: req.user.tenantId,
     });
     if (!caseRecord) return res.status(404).json({ error: "Case not found." });
+    const tenant = await Tenant.findOne({ tenantId: req.user.tenantId })
+      .select("caseCategories")
+      .lean();
+    if (!tenant) return res.status(404).json({ error: "Tenant not found." });
 
     if (Object.prototype.hasOwnProperty.call(req.body, "status")) {
       if (!["Open", "Closed"].includes(req.body.status)) {
@@ -349,6 +417,15 @@ router.patch("/:caseId", verifyToken, async (req, res) => {
       }
       if (category === "custom" && !customCategory) {
         return res.status(400).json({ error: "Enter the custom case category." });
+      }
+      if (
+        category === "custom" &&
+        customCategory.toLocaleLowerCase() !== (caseRecord.customCategory || "").toLocaleLowerCase() &&
+        !(tenant.caseCategories || []).some(
+          (item) => item.toLocaleLowerCase() === customCategory.toLocaleLowerCase()
+        )
+      ) {
+        return res.status(400).json({ error: "Choose a configured case category." });
       }
       caseRecord.category = category;
       caseRecord.customCategory = category === "custom" ? customCategory : "";
