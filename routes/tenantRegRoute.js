@@ -4,9 +4,10 @@ const Tenant = require("../models/tenantModel");
 const User = require("../models/user");
 const Counter = require("../models/counter");
 const { createMemberNumber } = require("../utils/memberNumber");
-const bcrypt = require("bcrypt");
+const { createUniqueUsername } = require("../utils/username");
 const { requireSuperUser, verifyToken } = require("../middleware/authMiddleware");
 const { getPasswordPolicyError } = require("../utils/passwordPolicy");
+const { hashPassword } = require("../utils/passwordHash");
 const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const {
   getTenantTypeConfig,
@@ -178,12 +179,14 @@ router.post("/:tenantId/admin", verifyToken, requireSuperUser, async (req, res) 
     );
 
     const memberNumber = createMemberNumber(tenant.name, counter.value);
-    const hashedPassword = await bcrypt.hash(password, 12);
+    const username = await createUniqueUsername(firstName, lastName, User);
+    const hashedPassword = await hashPassword(password);
 
     const newAdmin = new User({
       tenantId,
       firstName,
       lastName,
+      username,
       email: cleanEmail,
       phoneNumber: phoneNumber || "",
       password: hashedPassword,

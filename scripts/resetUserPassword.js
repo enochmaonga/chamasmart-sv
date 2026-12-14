@@ -1,5 +1,4 @@
 const mongoose = require('mongoose');
-const bcrypt = require('bcrypt');
 const readline = require('readline');
 const dotenv = require('dotenv');
 const path = require('path');
@@ -8,6 +7,7 @@ dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 const User = require('../models/user');
 const { getPasswordPolicyError } = require('../utils/passwordPolicy');
+const { hashPassword } = require('../utils/passwordHash');
 const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/chamasmart';
@@ -90,9 +90,11 @@ async function resetUserPassword() {
     }
 
     const user = matches[0];
-    user.password = await bcrypt.hash(newPassword, 12);
+    user.password = await hashPassword(newPassword);
     user.mustChangePassword = true;
     user.temporaryPasswordExpiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS);
+    user.temporaryPasswordFailedAttempts = 0;
+    user.temporaryPasswordLockedUntil = null;
     user.passwordChangeTemporaryHash = null;
     user.passwordChangeTokenHash = null;
     user.passwordChangeTokenExpiresAt = null;

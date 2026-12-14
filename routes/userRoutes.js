@@ -4,24 +4,20 @@ const Counter = require('../models/counter');
 const Tenant = require('../models/tenantModel');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
-const bcrypt = require('bcrypt');
 const sendEmail = require('../utils/sendEmail');
 const User = require('../models/user');
 const { verifyToken } = require('../middleware/authMiddleware');
 const mongoose = require('mongoose');
 const { getPasswordPolicyError } = require('../utils/passwordPolicy');
 const { createMemberNumber } = require('../utils/memberNumber');
+const { createUniqueUsername } = require('../utils/username');
+const { generateTemporaryPassword } = require('../utils/temporaryPassword');
+const { hashPassword, comparePassword } = require('../utils/passwordHash');
 
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
 const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const GENERIC_FORGOT_MESSAGE =
   'If an account matches those details, a password reset link has been sent to your email.';
-const PASSWORD_CHARSETS = [
-  'ABCDEFGHJKLMNPQRSTUVWXYZ',
-  'abcdefghijkmnopqrstuvwxyz',
-  '23456789',
-  '!@#$%&*+-=?',
-];
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -29,24 +25,6 @@ function escapeRegex(value) {
 
 function hashResetToken(rawToken) {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
-}
-
-function generateTemporaryPassword() {
-  const characters = PASSWORD_CHARSETS.map((charset) =>
-    charset[crypto.randomInt(charset.length)]
-  );
-  const allCharacters = PASSWORD_CHARSETS.join('');
-
-  while (characters.length < 20) {
-    characters.push(allCharacters[crypto.randomInt(allCharacters.length)]);
-  }
-
-  for (let index = characters.length - 1; index > 0; index -= 1) {
-    const swapIndex = crypto.randomInt(index + 1);
-    [characters[index], characters[swapIndex]] = [characters[swapIndex], characters[index]];
-  }
-
-  return characters.join('');
 }
 
 function buildClientUrl(path) {
@@ -192,17 +170,19 @@ router.post('/register', verifyToken, async (req, res) => {
     );
 
     const memberNumber = createMemberNumber(tenant.name, counter.value);
+    const username = await createUniqueUsername(firstName, lastName, User);
 
     const newUser = new User({
       tenantId,
       firstName,
       middleName,
       lastName,
+      username,
       email: cleanEmail,
       phoneNumber,
       userType,
       memberNumber,
-      password: await bcrypt.hash(password, 12),
+      password: await hashPassword(password),
       mustChangePassword: true,
       temporaryPasswordExpiresAt: new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS),
       createdAt: new Date(),
@@ -213,6 +193,7 @@ router.post('/register', verifyToken, async (req, res) => {
     res.status(201).json({
       message: 'User created. Share the temporary password securely; it can be used once and expires in 7 days.',
       memberNumber,
+      username,
       temporaryPasswordExpiresAt: newUser.temporaryPasswordExpiresAt,
     });
   } catch (error) {
@@ -240,7 +221,7 @@ router.post('/set-password', async (req, res) => {
       { email, tenantId, password: null },
       {
         $set: {
-          password: await bcrypt.hash(password, 12),
+          password: await hashPassword(password),
           mustChangePassword: false,
           temporaryPasswordExpiresAt: null,
           passwordChangeTemporaryHash: null,
@@ -288,7 +269,7 @@ router.post('/complete-password-change', async (req, res) => {
 
     if (
       changeSession.passwordChangeTemporaryHash &&
-      await bcrypt.compare(password, changeSession.passwordChangeTemporaryHash)
+      await comparePassword(password, changeSession.passwordChangeTemporaryHash)
     ) {
       return res.status(400).json({ message: 'Choose a password different from the temporary password.' });
     }
@@ -297,7 +278,7 @@ router.post('/complete-password-change', async (req, res) => {
       { ...challengeQuery, _id: changeSession._id },
       {
         $set: {
-          password: await bcrypt.hash(password, 12),
+          password: await hashPassword(password),
           mustChangePassword: false,
           temporaryPasswordExpiresAt: null,
           passwordChangeTemporaryHash: null,
@@ -448,7 +429,7 @@ router.post('/reset-password', async (req, res) => {
       });
     }
 
-    user.password = await bcrypt.hash(newPassword, 12);
+    user.password = await hashPassword(newPassword);
     user.mustChangePassword = false;
     user.temporaryPasswordExpiresAt = null;
     user.passwordChangeTemporaryHash = null;
@@ -497,10 +478,15 @@ router.post('/users/:id/temporary-password', verifyToken, async (req, res) => {
     }
 
     const temporaryPassword = generateTemporaryPassword();
+    if (!user.username) {
+      user.username = await createUniqueUsername(user.firstName, user.lastName, User);
+    }
     const temporaryPasswordExpiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS);
-    user.password = await bcrypt.hash(temporaryPassword, 12);
+    user.password = await hashPassword(temporaryPassword);
     user.mustChangePassword = true;
     user.temporaryPasswordExpiresAt = temporaryPasswordExpiresAt;
+    user.temporaryPasswordFailedAttempts = 0;
+    user.temporaryPasswordLockedUntil = null;
     user.passwordChangeTemporaryHash = null;
     user.passwordChangeTokenHash = null;
     user.passwordChangeTokenExpiresAt = null;
@@ -511,6 +497,7 @@ router.post('/users/:id/temporary-password', verifyToken, async (req, res) => {
     return res.json({
       success: true,
       temporaryPassword,
+      username: user.username,
       expiresAt: temporaryPasswordExpiresAt,
     });
   } catch (err) {

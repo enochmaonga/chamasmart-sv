@@ -5,10 +5,13 @@ const userSchema = new mongoose.Schema({
   lastName: String,
   tenantId: { type: String, required: true },
   email: { type: String, required: true },
+  username: { type: String, lowercase: true, trim: true },
   phoneNumber: String,
   password: String,
   mustChangePassword: { type: Boolean, default: false },
   temporaryPasswordExpiresAt: { type: Date, default: null },
+  temporaryPasswordFailedAttempts: { type: Number, default: 0, select: false },
+  temporaryPasswordLockedUntil: { type: Date, default: null, select: false },
   passwordChangeTemporaryHash: { type: String, default: null },
   passwordChangeTokenHash: { type: String, default: null },
   passwordChangeTokenExpiresAt: { type: Date, default: null },
@@ -36,6 +39,7 @@ userSchema.index({ tenantId: 1, email: 1 }, { unique: true });
 
 // Speed up login, password reset, and member name lookups
 userSchema.index({ email: 1 });
+userSchema.index({ username: 1 }, { unique: true, sparse: true });
 userSchema.index({ resetPasswordToken: 1 }, { sparse: true });
 userSchema.index({ passwordChangeTokenHash: 1 }, { sparse: true });
 userSchema.index({ tenantId: 1, firstName: 1 });
