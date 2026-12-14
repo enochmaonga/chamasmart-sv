@@ -3,6 +3,7 @@ const router = express.Router();
 const Tenant = require("../models/tenantModel");
 const User = require("../models/user");
 const Counter = require("../models/counter");
+const { createMemberNumber } = require("../utils/memberNumber");
 const bcrypt = require("bcrypt");
 const { requireSuperUser, verifyToken } = require("../middleware/authMiddleware");
 const { getPasswordPolicyError } = require("../utils/passwordPolicy");
@@ -176,7 +177,7 @@ router.post("/:tenantId/admin", verifyToken, requireSuperUser, async (req, res) 
       { new: true, upsert: true, setDefaultsOnInsert: true }
     );
 
-    const memberNumber = `MN${String(counter.value).padStart(3, '0')}`;
+    const memberNumber = createMemberNumber(tenant.name, counter.value);
     const hashedPassword = await bcrypt.hash(password, 12);
 
     const newAdmin = new User({

@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const Counter = require('../models/counter');
+const Tenant = require('../models/tenantModel');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
@@ -9,6 +10,7 @@ const User = require('../models/user');
 const { verifyToken } = require('../middleware/authMiddleware');
 const mongoose = require('mongoose');
 const { getPasswordPolicyError } = require('../utils/passwordPolicy');
+const { createMemberNumber } = require('../utils/memberNumber');
 
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
 const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -171,6 +173,9 @@ router.post('/register', verifyToken, async (req, res) => {
   }
 
   try {
+    const tenant = await Tenant.findOne({ tenantId }).select('name').lean();
+    if (!tenant) return res.status(404).json({ message: 'Tenant not found.' });
+
     const cleanEmail = email.trim().toLowerCase();
     // Check if user already exists under this tenant
     const existingUser = await User.findOne({
@@ -186,8 +191,7 @@ router.post('/register', verifyToken, async (req, res) => {
       { new: true, upsert: true, setDefaultsOnInsert: true }
     );
 
-    // Create memberNumber like MN001, MN002, MN003...
-    const memberNumber = `MN${String(counter.value).padStart(3, '0')}`;
+    const memberNumber = createMemberNumber(tenant.name, counter.value);
 
     const newUser = new User({
       tenantId,
