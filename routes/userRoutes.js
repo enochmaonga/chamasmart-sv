@@ -6,6 +6,8 @@ const router = express.Router();
 const jwt = require('jsonwebtoken');
 const sendEmail = require('../utils/sendEmail');
 const User = require('../models/user');
+const Contribution = require('../models/contributionModel');
+const CaseContribution = require('../models/caseContribution');
 const { verifyToken } = require('../middleware/authMiddleware');
 const mongoose = require('mongoose');
 const { getPasswordPolicyError } = require('../utils/passwordPolicy');
@@ -637,37 +639,140 @@ router.patch('/users/:id/activate', verifyToken, async (req, res) => {
   }
 });
 
-//update user details 
+// Update member details
 router.patch('/users/:id', verifyToken, async (req, res) => {
   const { id } = req.params;
-  const tenantId = req.user?.tenantId; // make sure verifyToken sets req.user
-
-  // Only allow updates on these fields
-  const allowedFields = ['firstName', 'lastName', 'phoneNumber', 'state'];
-  const updates = {};
-  for (let key of allowedFields) {
-    if (req.body[key] !== undefined) updates[key] = req.body[key];
+  if (!req.user || !['admin', 'super'].includes(req.user.userType)) {
+    return res.status(403).json({ message: 'Only tenant administrators can edit members.' });
   }
 
+  const tenantId = req.user.userType === 'super'
+    ? String(req.body.tenantId || '').trim()
+    : req.user.tenantId;
+  if (
+    !tenantId ||
+    (req.user.userType !== 'super' && req.body.tenantId && req.body.tenantId !== tenantId)
+  ) {
+    return res.status(403).json({ message: 'You cannot edit members for this tenant.' });
+  }
+
+  const updates = {};
+  for (const field of ['firstName', 'lastName', 'phoneNumber', 'state']) {
+    if (req.body[field] !== undefined) updates[field] = req.body[field];
+  }
+
+  if (req.body.memberNumber !== undefined) {
+    if (typeof req.body.memberNumber !== 'string') {
+      return res.status(400).json({ message: 'Member number must be text.' });
+    }
+
+    const memberNumber = req.body.memberNumber.trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(memberNumber)) {
+      return res.status(400).json({ message: 'Member number must use 1–32 letters, numbers, or hyphens.' });
+    }
+    updates.memberNumber = memberNumber;
+  }
+
+  const query = {
+    tenantId,
+    $or: [
+      { _id: mongoose.Types.ObjectId.isValid(id) ? id : null },
+      { memberNumber: id },
+    ],
+  };
+  const safeUserFields =
+    '-password -resetPasswordToken -resetPasswordExpires -passwordChangeTemporaryHash -passwordChangeTokenHash -passwordChangeTokenExpiresAt -temporaryPasswordExpiresAt';
+
+  if (updates.memberNumber === undefined) {
+    try {
+      const user = await User.findOneAndUpdate(query, { $set: updates }, { new: true })
+        .select(safeUserFields);
+      if (!user) return res.status(404).json({ message: 'User not found.' });
+      return res.json({ message: 'User updated', user });
+    } catch (err) {
+      console.error('Error updating user:', err);
+      return res.status(500).json({ message: 'Unable to update member details.' });
+    }
+  }
+
+  let session;
   try {
-    // Find by ObjectId or by memberNumber for custom IDs like MN019
-    const query = {
-      tenantId,
-      $or: [
-        { _id: mongoose.Types.ObjectId.isValid(id) ? id : null },
-        { memberNumber: id }
-      ]
-    };
+    session = await mongoose.startSession();
+    let updatedUser;
 
-    const user = await User.findOneAndUpdate(query, { $set: updates }, { new: true })
-      .select('-password -resetPasswordToken -resetPasswordExpires -passwordChangeTemporaryHash -passwordChangeTokenHash -passwordChangeTokenExpiresAt -temporaryPasswordExpiresAt');
+    await session.withTransaction(async () => {
+      const user = await User.findOne(query)
+        .select(safeUserFields)
+        .session(session);
+      if (!user) {
+        const error = new Error('User not found.');
+        error.statusCode = 404;
+        throw error;
+      }
 
-    if (!user) return res.status(404).json({ message: 'User not found' });
+      const newMemberNumber = updates.memberNumber;
+      if (newMemberNumber !== user.memberNumber) {
+        const existingUser = await User.findOne({
+          tenantId,
+          memberNumber: newMemberNumber,
+          _id: { $ne: user._id },
+        }).session(session);
+        const existingContribution = await Contribution.findOne({
+          tenantId,
+          memberNumber: newMemberNumber,
+        }).session(session);
+        const existingCaseContribution = await CaseContribution.findOne({
+          tenantId,
+          memberNumber: newMemberNumber,
+          memberId: { $ne: user._id },
+        }).session(session);
 
-    res.json({ message: 'User updated', user });
+        if (existingUser || existingContribution || existingCaseContribution) {
+          const error = new Error('That member number is already in use or has existing records.');
+          error.statusCode = 409;
+          throw error;
+        }
+
+        await Contribution.updateMany(
+          { tenantId, memberNumber: user.memberNumber },
+          { $set: { memberNumber: newMemberNumber } },
+          { session }
+        );
+        await CaseContribution.updateMany(
+          { tenantId, memberId: user._id },
+          { $set: { memberNumber: newMemberNumber } },
+          { session }
+        );
+
+        const sequenceMatch = newMemberNumber.match(/(\d+)$/);
+        if (sequenceMatch) {
+          const sequence = Number(sequenceMatch[1]);
+          const tenant = await Tenant.findOne({ tenantId }).select('name').session(session);
+          if (tenant && createMemberNumber(tenant.name, sequence) === newMemberNumber) {
+            await Counter.updateOne(
+              { tenantId, name: 'memberNumber' },
+              { $max: { value: sequence } },
+              { upsert: true, session }
+            );
+          }
+        }
+      }
+
+      Object.assign(user, updates);
+      await user.save({ session });
+      updatedUser = user.toObject();
+    });
+
+    return res.json({ message: 'User updated', user: updatedUser });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Internal server error' });
+    if (err.statusCode) return res.status(err.statusCode).json({ message: err.message });
+    if (err.code === 11000) {
+      return res.status(409).json({ message: 'That member number is already in use.' });
+    }
+    console.error('Error updating user:', err);
+    return res.status(500).json({ message: 'Unable to update member details.' });
+  } finally {
+    if (session) await session.endSession();
   }
 });
 
