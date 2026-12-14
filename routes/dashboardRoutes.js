@@ -176,7 +176,7 @@ router.get("/member-summary", verifyToken, async (req, res) => {
   try {
     const [member, contributionAgg, caseContributionAgg, expenseAgg] = await Promise.all([
       User.findOne({ _id: req.user.id, tenantId })
-        .select("firstName lastName email phoneNumber memberNumber state")
+        .select("firstName lastName spouseFirstName spouseLastName email phoneNumber memberNumber state")
         .lean(),
       Contribution.aggregate([
         { $match: { tenantId } },

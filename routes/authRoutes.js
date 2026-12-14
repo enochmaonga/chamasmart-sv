@@ -225,6 +225,8 @@ router.post('/login', async (req, res) => {
                     username: user.username,
                     firstName: user.firstName,
                     lastName: user.lastName,
+                    spouseFirstName: user.spouseFirstName,
+                    spouseLastName: user.spouseLastName,
                     userType: user.userType,
                     state: user.state,
                 },

@@ -63,11 +63,11 @@ router.post("/", verifyToken, async (req, res) => {
 
     // 1️⃣ Find the member
     const user = await User.findOne({ tenantId, memberNumber })
-      .select("firstName lastName")
+      .select("firstName lastName spouseFirstName spouseLastName")
       .lean();
     if (!user) return res.status(404).json({ error: "Member not found in this tenant." });
 
-    const { firstName, lastName } = user;
+    const { firstName, lastName, spouseFirstName, spouseLastName } = user;
 
     // 2️⃣ Find or create contribution document
     let contributionDoc = await Contribution.findOne({ tenantId, memberNumber });
@@ -79,6 +79,8 @@ router.post("/", verifyToken, async (req, res) => {
         memberNumber,
         firstName,
         lastName,
+        spouseFirstName,
+        spouseLastName,
         contributions: [
           {
             year,
@@ -113,6 +115,10 @@ router.post("/", verifyToken, async (req, res) => {
       }
     }
 
+    contributionDoc.firstName = firstName;
+    contributionDoc.lastName = lastName;
+    contributionDoc.spouseFirstName = spouseFirstName || "";
+    contributionDoc.spouseLastName = spouseLastName || "";
     await contributionDoc.save();
     res.status(201).json({ message: "Contribution saved successfully." });
 
@@ -157,7 +163,7 @@ router.get("/", verifyToken, async (req, res) => {
     if (memberNumber && normalizedMonth) {
       const result = await Contribution.findOne(
         { ...baseQuery, memberNumber, "contributions.year": parsedYear },
-        { firstName: 1, lastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
+        { firstName: 1, lastName: 1, spouseFirstName: 1, spouseLastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
       ).lean();
       if (!result) {
         if (isMemberAccount) {
@@ -177,7 +183,7 @@ router.get("/", verifyToken, async (req, res) => {
     if (normalizedMonth && !memberNumber) {
       const results = await Contribution.find(
         { ...baseQuery, "contributions.year": parsedYear },
-        { firstName: 1, lastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
+        { firstName: 1, lastName: 1, spouseFirstName: 1, spouseLastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
       ).lean();
 
       const data = results.map(doc => {
@@ -196,7 +202,7 @@ router.get("/", verifyToken, async (req, res) => {
     if (memberNumber && !normalizedMonth) {
       const result = await Contribution.findOne(
         { ...baseQuery, memberNumber, "contributions.year": parsedYear },
-        { firstName: 1, lastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
+        { firstName: 1, lastName: 1, spouseFirstName: 1, spouseLastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
       ).lean();
       if (!result) {
         if (isMemberAccount) {
@@ -219,7 +225,7 @@ router.get("/", verifyToken, async (req, res) => {
     // CASE 4: All members for given year (all months)
     const results = await Contribution.find(
       { ...baseQuery, "contributions.year": parsedYear },
-      { firstName: 1, lastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
+      { firstName: 1, lastName: 1, spouseFirstName: 1, spouseLastName: 1, tenantId: 1, memberNumber: 1, contributions: 1 }
     ).lean();
 
     const data = results.map(doc => {

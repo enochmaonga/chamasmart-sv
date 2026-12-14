@@ -31,6 +31,8 @@ const contributionSchema = new mongoose.Schema({
   tenantName: { type: String },
   firstName: { type: String },
   lastName: { type: String },
+  spouseFirstName: { type: String },
+  spouseLastName: { type: String },
   memberNumber: { type: String, required: true },
   contributions: [contributionYearSchema]
 });

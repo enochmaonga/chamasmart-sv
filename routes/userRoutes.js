@@ -13,6 +13,7 @@ const mongoose = require('mongoose');
 const { getPasswordPolicyError } = require('../utils/passwordPolicy');
 const { createMemberNumber } = require('../utils/memberNumber');
 const { createUniqueUsername } = require('../utils/username');
+const { getMemberDisplayName } = require('../utils/memberName');
 const { generateTemporaryPassword } = require('../utils/temporaryPassword');
 const { hashPassword, comparePassword } = require('../utils/passwordHash');
 
@@ -124,6 +125,9 @@ router.post('/register', verifyToken, async (req, res) => {
     firstName,
     middleName,
     lastName,
+    membershipType = 'individual',
+    spouseFirstName = '',
+    spouseLastName = '',
     email,
     phoneNumber,
     password,
@@ -147,6 +151,21 @@ router.post('/register', verifyToken, async (req, res) => {
   if (passwordError) return res.status(400).json({ message: passwordError });
   if (!['user', 'admin', 'treasurer'].includes(userType)) {
     return res.status(400).json({ message: 'User role must be Member, Treasurer, or Admin.' });
+  }
+  if (!['individual', 'joint'].includes(membershipType)) {
+    return res.status(400).json({ message: 'Membership type must be individual or joint.' });
+  }
+  if (membershipType === 'joint' && userType !== 'user') {
+    return res.status(400).json({ message: 'Joint memberships must use the Member role.' });
+  }
+  if (
+    membershipType === 'joint' &&
+    (typeof spouseFirstName !== 'string' ||
+      !spouseFirstName.trim() ||
+      typeof spouseLastName !== 'string' ||
+      !spouseLastName.trim())
+  ) {
+    return res.status(400).json({ message: 'Both partner names are required for a joint membership.' });
   }
   if (!email || typeof email !== 'string' || !email.trim().includes('@')) {
     return res.status(400).json({ message: 'Please provide a valid email address.' });
@@ -179,6 +198,9 @@ router.post('/register', verifyToken, async (req, res) => {
       firstName,
       middleName,
       lastName,
+      membershipType,
+      spouseFirstName: membershipType === 'joint' ? spouseFirstName.trim() : '',
+      spouseLastName: membershipType === 'joint' ? spouseLastName.trim() : '',
       username,
       email: cleanEmail,
       phoneNumber,
@@ -196,6 +218,8 @@ router.post('/register', verifyToken, async (req, res) => {
       message: 'User created. Share the temporary password securely; it can be used once and expires in 7 days.',
       memberNumber,
       username,
+      memberName: getMemberDisplayName(newUser),
+      membershipType,
       temporaryPasswordExpiresAt: newUser.temporaryPasswordExpiresAt,
     });
   } catch (error) {
@@ -540,11 +564,17 @@ router.get('/users/by-name', verifyToken, async (req, res) => {
       return res.status(403).json({ message: "Access denied" });
     }
 
+    const matcher = { $regex: escapeRegex(firstName.trim()), $options: "i" };
     const users = await User.find({
       tenantId,
-      firstName: { $regex: escapeRegex(firstName.trim()), $options: "i" }
+      $or: [
+        { firstName: matcher },
+        { lastName: matcher },
+        { spouseFirstName: matcher },
+        { spouseLastName: matcher },
+      ],
     })
-      .select("firstName lastName memberNumber phoneNumber email")
+      .select("firstName lastName spouseFirstName spouseLastName memberNumber phoneNumber email")
       .limit(50)
       .lean();
 

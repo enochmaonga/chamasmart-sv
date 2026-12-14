@@ -6,6 +6,7 @@ const Counter = require("../models/counter");
 const Tenant = require("../models/tenantModel");
 const User = require("../models/user");
 const { verifyToken } = require("../middleware/authMiddleware");
+const { getMemberDisplayName } = require("../utils/memberName");
 
 const router = express.Router();
 const CASE_CATEGORIES = [ "sickness", "birthday", "custom"];
@@ -159,19 +160,21 @@ router.get("/members", verifyToken, async (req, res) => {
       query.$or = [
         { firstName: matcher },
         { lastName: matcher },
+        { spouseFirstName: matcher },
+        { spouseLastName: matcher },
         { memberNumber: matcher },
       ];
     }
 
     const members = await User.find(query)
-      .select("firstName lastName memberNumber")
+      .select("firstName lastName spouseFirstName spouseLastName memberNumber")
       .sort({ firstName: 1, lastName: 1 })
       .limit(50)
       .lean();
     return res.json({
       members: members.map((member) => ({
         memberNumber: member.memberNumber,
-        name: `${member.firstName || ""} ${member.lastName || ""}`.trim(),
+        name: getMemberDisplayName(member),
       })),
     });
   } catch (error) {
@@ -331,7 +334,7 @@ router.post("/:caseId/payments", verifyToken, async (req, res) => {
     const [caseRecord, member] = await Promise.all([
       Case.findOne({ _id: req.params.caseId, tenantId }),
       User.findOne({ tenantId, memberNumber, state: "Active" })
-        .select("firstName lastName memberNumber")
+        .select("firstName lastName spouseFirstName spouseLastName memberNumber")
         .lean(),
     ]);
     if (!caseRecord) return res.status(404).json({ error: "Case not found." });
@@ -345,7 +348,7 @@ router.post("/:caseId/payments", verifyToken, async (req, res) => {
       caseId: caseRecord._id,
       memberId: member._id,
       memberNumber: member.memberNumber,
-      memberName: `${member.firstName || ""} ${member.lastName || ""}`.trim(),
+      memberName: getMemberDisplayName(member),
       amount,
       paidAt,
       notes,
