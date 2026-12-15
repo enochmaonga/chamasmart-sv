@@ -361,6 +361,101 @@ router.post("/:caseId/payments", verifyToken, async (req, res) => {
   }
 });
 
+router.patch("/:caseId/payments/:paymentId", verifyToken, async (req, res) => {
+  if (!canManageCases(req)) {
+    return res.status(403).json({ error: "Only tenant admins and treasurers can edit payments." });
+  }
+  if (
+    !mongoose.isValidObjectId(req.params.caseId) ||
+    !mongoose.isValidObjectId(req.params.paymentId)
+  ) {
+    return res.status(400).json({ error: "Invalid case or payment ID." });
+  }
+
+  try {
+    const tenantId = req.user.tenantId;
+    const payment = await CaseContribution.findOne({
+      _id: req.params.paymentId,
+      caseId: req.params.caseId,
+      tenantId,
+    });
+    if (!payment) {
+      return res.status(404).json({ error: "Payment record not found." });
+    }
+
+    if (req.body.amount !== undefined) {
+      const amount = Number(req.body.amount);
+      if (!Number.isFinite(amount) || amount < 0.01) {
+        return res.status(400).json({ error: "Payment amount must be at least 0.01." });
+      }
+      payment.amount = amount;
+    }
+
+    if (req.body.paidAt !== undefined) {
+      const paidAt = new Date(req.body.paidAt);
+      if (Number.isNaN(paidAt.getTime())) {
+        return res.status(400).json({ error: "Enter a valid payment date." });
+      }
+      payment.paidAt = paidAt;
+    }
+
+    if (req.body.notes !== undefined) {
+      payment.notes = String(req.body.notes || "").trim();
+    }
+
+    if (req.body.memberNumber !== undefined) {
+      const memberNumber = String(req.body.memberNumber || "").trim();
+      if (!memberNumber) {
+        return res.status(400).json({ error: "Select a member." });
+      }
+      if (memberNumber !== payment.memberNumber) {
+        const member = await User.findOne({ tenantId, memberNumber })
+          .select("firstName lastName spouseFirstName spouseLastName memberNumber")
+          .lean();
+        if (!member) {
+          return res.status(404).json({ error: "Member not found." });
+        }
+        payment.memberId = member._id;
+        payment.memberNumber = member.memberNumber;
+        payment.memberName = getMemberDisplayName(member);
+      }
+    }
+
+    await payment.save();
+    return res.json({ payment });
+  } catch (error) {
+    console.error("Error updating case payment:", error);
+    return res.status(500).json({ error: "Unable to update case payment." });
+  }
+});
+
+router.delete("/:caseId/payments/:paymentId", verifyToken, async (req, res) => {
+  if (!canManageCases(req)) {
+    return res.status(403).json({ error: "Only tenant admins and treasurers can delete payments." });
+  }
+  if (
+    !mongoose.isValidObjectId(req.params.caseId) ||
+    !mongoose.isValidObjectId(req.params.paymentId)
+  ) {
+    return res.status(400).json({ error: "Invalid case or payment ID." });
+  }
+
+  try {
+    const deleted = await CaseContribution.findOneAndDelete({
+      _id: req.params.paymentId,
+      caseId: req.params.caseId,
+      tenantId: req.user.tenantId,
+    });
+    if (!deleted) {
+      return res.status(404).json({ error: "Payment record not found." });
+    }
+    return res.json({ message: "Payment deleted." });
+  } catch (error) {
+    console.error("Error deleting case payment:", error);
+    return res.status(500).json({ error: "Unable to delete case payment." });
+  }
+});
+
 router.patch("/:caseId", verifyToken, async (req, res) => {
   if (!canManageCases(req)) {
     return res.status(403).json({ error: "Only tenant admins and treasurers can update cases." });

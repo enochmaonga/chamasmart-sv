@@ -8,6 +8,10 @@ const { verifyToken } = require("../middleware/authMiddleware");
 // POST /api/expense
 router.post("/", verifyToken, async (req, res) => {
   try {
+    if (!["admin", "super"].includes(req.user?.userType)) {
+      return res.status(403).json({ error: "Only admins can record expenses." });
+    }
+
     let { tenantId, expenseType, amount, date, beneficiary, description } = req.body;
 
     if (!tenantId || !expenseType || !amount || !date || !beneficiary) {
@@ -99,6 +103,10 @@ router.get("/", verifyToken, async (req, res) => {
 // PUT /api/expense/:id
 router.put("/:id", verifyToken, async (req, res) => {
   try {
+    if (!["admin", "super"].includes(req.user?.userType)) {
+      return res.status(403).json({ error: "Only admins can edit expenses." });
+    }
+
     const { id } = req.params;
     let { tenantId, expenseType, amount, date, beneficiary, description } = req.body;
 
@@ -115,13 +123,18 @@ router.put("/:id", verifyToken, async (req, res) => {
     const tenant = await Tenant.findOne({ tenantId });
     if (!tenant) return res.status(404).json({ error: "Tenant not found." });
     await ensureTenantDefaults(tenant, Tenant);
-    if (expenseType && !tenant.expenseTypes.some((type) => type.code === expenseType)) {
-      return res.status(400).json({ error: "Invalid expense type for this tenant." });
-    }
 
     const expense = await Expense.findOne({ _id: id, tenantId });
     if (!expense) {
       return res.status(404).json({ error: "Expense not found for this tenant." });
+    }
+
+    if (
+      expenseType &&
+      expenseType !== expense.expenseType &&
+      !tenant.expenseTypes.some((type) => type.code === expenseType)
+    ) {
+      return res.status(400).json({ error: "Invalid expense type for this tenant." });
     }
 
     // Update fields
@@ -140,8 +153,14 @@ router.put("/:id", verifyToken, async (req, res) => {
       }
       expense.date = parsedDate;
     }
-    if (beneficiary) expense.beneficiary = beneficiary;
-    if (description !== undefined) expense.description = description;
+    if (beneficiary !== undefined) {
+      const cleanBeneficiary = String(beneficiary).trim();
+      if (!cleanBeneficiary) {
+        return res.status(400).json({ error: "Beneficiary cannot be empty." });
+      }
+      expense.beneficiary = cleanBeneficiary;
+    }
+    if (description !== undefined) expense.description = String(description || "");
 
     await expense.save();
     res.status(200).json({ message: "Expense updated successfully.", data: expense });
@@ -149,6 +168,35 @@ router.put("/:id", verifyToken, async (req, res) => {
   } catch (error) {
     console.error("❌ Error updating expense:", error);
     res.status(500).json({ error: "Server error occurred." });
+  }
+});
+
+// DELETE /api/expense/:id
+router.delete("/:id", verifyToken, async (req, res) => {
+  try {
+    if (!["admin", "super"].includes(req.user?.userType)) {
+      return res.status(403).json({ error: "Only admins can delete expenses." });
+    }
+
+    const { id } = req.params;
+    const tenantId = String(req.query.tenantId || req.body?.tenantId || req.user.tenantId || "").trim();
+    if (!tenantId) {
+      return res.status(400).json({ error: "Tenant ID is required." });
+    }
+
+    if (req.user.userType !== "super" && req.user.tenantId !== tenantId) {
+      return res.status(403).json({ error: "Access denied." });
+    }
+
+    const deleted = await Expense.findOneAndDelete({ _id: id, tenantId });
+    if (!deleted) {
+      return res.status(404).json({ error: "Expense not found for this tenant." });
+    }
+
+    return res.status(200).json({ message: "Expense deleted successfully." });
+  } catch (error) {
+    console.error("❌ Error deleting expense:", error);
+    return res.status(500).json({ error: "Server error occurred." });
   }
 });
 
