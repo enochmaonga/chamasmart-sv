@@ -147,6 +147,46 @@ router.get("/:tenantId", verifyToken, async (req, res) => {
   }
 });
 
+router.post("/:tenantId/contribution-types", verifyToken, async (req, res) => {
+  const { tenantId } = req.params;
+  if (!["admin", "super"].includes(req.user?.userType)) {
+    return res.status(403).json({ message: "Only tenant admins can create contribution types." });
+  }
+  if (req.user.userType !== "super" && req.user.tenantId !== tenantId) {
+    return res.status(403).json({ message: "You cannot manage contribution types for this tenant." });
+  }
+
+  const contributionType =
+    typeof req.body?.contributionType === "string" ? req.body.contributionType.trim() : "";
+  if (!contributionType || contributionType.length > 50) {
+    return res.status(400).json({ message: "Contribution type must be between 1 and 50 characters." });
+  }
+
+  try {
+    const tenant = await Tenant.findOne({ tenantId });
+    if (!tenant) return res.status(404).json({ message: "Tenant not found." });
+    await ensureTenantDefaults(tenant, Tenant);
+
+    if (
+      tenant.contributionTypes.some(
+        (type) => type.trim().toLocaleLowerCase() === contributionType.toLocaleLowerCase()
+      )
+    ) {
+      return res.status(409).json({ message: "This contribution type already exists." });
+    }
+    if (tenant.contributionTypes.length >= 50) {
+      return res.status(409).json({ message: "A tenant can have up to 50 contribution types." });
+    }
+
+    tenant.contributionTypes.push(contributionType);
+    await tenant.save();
+    return res.status(201).json({ contributionTypes: tenant.contributionTypes });
+  } catch (error) {
+    console.error("Error creating contribution type:", error);
+    return res.status(500).json({ message: "Unable to create contribution type." });
+  }
+});
+
 // ✅ Create admin for a tenant (Superuser only)
 router.post("/:tenantId/admin", verifyToken, requireSuperUser, async (req, res) => {
   const { tenantId } = req.params;
