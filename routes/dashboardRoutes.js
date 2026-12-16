@@ -6,7 +6,7 @@ const User = require("../models/user");
 const Contribution = require("../models/contributionModel");
 const CaseContribution = require("../models/caseContribution");
 const Expense = require("../models/expense");
-const { verifyToken } = require("../middleware/authMiddleware");
+const { verifyToken, hasPermission } = require("../middleware/authMiddleware");
 
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
@@ -21,7 +21,7 @@ router.get("/stats", verifyToken, async (req, res) => {
 
     tenantId = tenantId.trim();
 
-    if (req.user.userType !== "admin" && req.user.userType !== "super") {
+    if (!hasPermission(req.user, 'dashboard:read')) {
       return res.status(403).json({ error: "Only tenant managers can view dashboard statistics." });
     }
 
@@ -37,7 +37,6 @@ router.get("/stats", verifyToken, async (req, res) => {
     if (req.user.userType !== "super" && req.user.tenantId !== queryTenantId) {
       return res.status(403).json({ error: "Access denied to tenant dashboard stats" });
     }
-
     const currentYear = new Date().getFullYear();
 
     // Run independent dashboard queries in parallel

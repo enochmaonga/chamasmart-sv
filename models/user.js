@@ -25,8 +25,12 @@ const userSchema = new mongoose.Schema({
   memberNumber: { type: String, required: true },
   userType: {
     type: String,
-    enum: ['user', 'admin', 'treasurer', 'super'],
+    enum: ['user', 'admin', 'treasurer', 'secretary', 'super'],
     default: 'user',
+  },
+  permissions: {
+    type: [String],
+    default: [],
   },
   state: {
     type: String,

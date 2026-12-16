@@ -15,6 +15,7 @@ const dashboardRoutes = require('./routes/dashboardRoutes');
 const caseRoutes = require('./routes/caseRoutes');
 const expenseRoute = require('./routes/expenseRoute');
 const superUserDashboardRoute = require('./routes/superUserDashboardRoute');
+const statementRoutes = require('./routes/statementRoutes');
 
 const app = express();
 
@@ -70,6 +71,7 @@ app.use('/api/cases', caseRoutes);
 app.use('/api/tenants', tenantRegRoute);
 app.use('/api/expense', expenseRoute);
 app.use('/api/superuser', superUserDashboardRoute);
+app.use('/api/statements', statementRoutes);
 
 // MongoDB configuration
 const MONGO_URI =

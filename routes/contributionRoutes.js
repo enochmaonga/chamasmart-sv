@@ -7,7 +7,7 @@ const Contribution = require("../models/contributionModel");
 const Tenant = require("../models/tenantModel");
 
 const { ensureTenantDefaults } = require("../config/tenantTypes");
-const { verifyToken } = require("../middleware/authMiddleware");
+const { verifyToken, hasPermission } = require("../middleware/authMiddleware");
 
 const VALID_MONTHS = [
   "January",
@@ -99,6 +99,10 @@ function getContributionTypes(tenant) {
 
 router.post("/", verifyToken, async (req, res) => {
   try {
+    if (!hasPermission(req.user, 'contributions:write')) {
+      return res.status(403).json({ error: "Only admins and treasurers can record contributions." });
+    }
+
     let {
       tenantId,
       memberNumber,
@@ -425,10 +429,6 @@ router.post("/", verifyToken, async (req, res) => {
   }
 });
 
-// --------------------------------------------------
-// GET /api/contributions
-// FETCH CONTRIBUTIONS
-// --------------------------------------------------
 
 router.get("/", verifyToken, async (req, res) => {
   try {
@@ -489,11 +489,9 @@ router.get("/", verifyToken, async (req, res) => {
     }
 
     // 3. MEMBER ACCOUNT RESTRICTIONS
-
-    const isMemberAccount = [
-      "user",
-      "treasurer",
-    ].includes(req.user.userType);
+    // Only plain 'user' accounts without an explicit contributions:read grant
+    // are restricted to their own contributions.
+    const isMemberAccount = req.user.userType === "user" && !hasPermission(req.user, 'contributions:read');
 
     if (isMemberAccount) {
       const member = await User.findOne({
@@ -522,10 +520,6 @@ router.get("/", verifyToken, async (req, res) => {
     }
 
     const baseQuery = { tenantId };
-
-    // --------------------------------------------------
-    // CASE 1: SPECIFIC MEMBER + SPECIFIC MONTH
-    // --------------------------------------------------
 
     if (memberNumber && normalizedMonth) {
       const result = await Contribution.findOne(
@@ -573,10 +567,6 @@ router.get("/", verifyToken, async (req, res) => {
       });
     }
 
-    // --------------------------------------------------
-    // CASE 2: ALL MEMBERS + SPECIFIC MONTH
-    // --------------------------------------------------
-
     if (normalizedMonth && !memberNumber) {
       const results = await Contribution.find(
         {
@@ -613,10 +603,6 @@ router.get("/", verifyToken, async (req, res) => {
 
       return res.status(200).json({ data });
     }
-
-    // --------------------------------------------------
-    // CASE 3: SPECIFIC MEMBER + ALL MONTHS
-    // --------------------------------------------------
 
     if (memberNumber && !normalizedMonth) {
       const result = await Contribution.findOne(
@@ -663,10 +649,6 @@ router.get("/", verifyToken, async (req, res) => {
       });
     }
 
-    // --------------------------------------------------
-    // CASE 4: ALL MEMBERS + ALL MONTHS
-    // --------------------------------------------------
-
     const results = await Contribution.find(
       {
         ...baseQuery,
@@ -711,16 +693,11 @@ router.get("/", verifyToken, async (req, res) => {
   }
 });
 
-// --------------------------------------------------
-// PUT /api/contributions
-// ADMIN EDIT MEMBER MONTHLY PAYMENTS BY TYPE
-// --------------------------------------------------
-
 router.put("/", verifyToken, async (req, res) => {
   try {
-    if (!["admin", "super"].includes(req.user?.userType)) {
+    if (!hasPermission(req.user, 'contributions:write')) {
       return res.status(403).json({
-        error: "Only admins can edit recorded payments.",
+        error: "Only admins and treasurers can edit recorded payments.",
       });
     }
 

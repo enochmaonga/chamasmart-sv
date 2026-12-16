@@ -5,7 +5,7 @@ const CaseContribution = require("../models/caseContribution");
 const Counter = require("../models/counter");
 const Tenant = require("../models/tenantModel");
 const User = require("../models/user");
-const { verifyToken } = require("../middleware/authMiddleware");
+const { verifyToken, hasPermission } = require("../middleware/authMiddleware");
 const { getMemberDisplayName } = require("../utils/memberName");
 
 const router = express.Router();
@@ -13,7 +13,7 @@ const CASE_CATEGORIES = [ "sickness", "birthday", "custom"];
 const STANDARD_CASE_CATEGORY_LABELS = ["sickness", "birthday"];
 
 function canManageCases(req) {
-  return ["admin", "treasurer"].includes(req.user?.userType);
+  return hasPermission(req.user, 'cases:write');
 }
 
 function getTenantId(req, requestedTenantId) {
@@ -149,7 +149,7 @@ router.put("/categories", verifyToken, async (req, res) => {
 
 router.get("/members", verifyToken, async (req, res) => {
   if (!canManageCases(req)) {
-    return res.status(403).json({ error: "Only tenant admins and treasurers can select members." });
+    return res.status(403).json({ error: "Only tenant admins, treasurers, and secretaries can select members." });
   }
 
   try {

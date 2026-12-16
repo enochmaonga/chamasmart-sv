@@ -157,6 +157,7 @@ router.post('/login', async (req, res) => {
             id: user._id,
             email: user.email,
             userType: user.userType,
+            permissions: Array.isArray(user.permissions) ? user.permissions : [],
         };
 
         // If normal tenant user, confirm tenant exists and attach tenantId

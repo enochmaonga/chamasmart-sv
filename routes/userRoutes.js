@@ -132,6 +132,7 @@ router.post('/register', verifyToken, async (req, res) => {
     phoneNumber,
     password,
     userType = 'user',
+    permissions: requestedPermissions = [],
   } = req.body;
 
   if (!req.user || !['admin', 'super'].includes(req.user.userType)) {
@@ -149,8 +150,8 @@ router.post('/register', verifyToken, async (req, res) => {
 
   const passwordError = getPasswordPolicyError(password);
   if (passwordError) return res.status(400).json({ message: passwordError });
-  if (!['user', 'admin', 'treasurer'].includes(userType)) {
-    return res.status(400).json({ message: 'User role must be Member, Treasurer, or Admin.' });
+  if (!['user', 'admin', 'treasurer', 'secretary'].includes(userType)) {
+    return res.status(400).json({ message: 'User role must be Member, Secretary, Treasurer, or Admin.' });
   }
   if (!['individual', 'joint'].includes(membershipType)) {
     return res.status(400).json({ message: 'Membership type must be individual or joint.' });
@@ -170,6 +171,28 @@ router.post('/register', verifyToken, async (req, res) => {
   if (!email || typeof email !== 'string' || !email.trim().includes('@')) {
     return res.status(400).json({ message: 'Please provide a valid email address.' });
   }
+
+  // Validate and sanitise explicit permissions
+  const VALID_PERMISSIONS = [
+    'contributions:read', 'contributions:write',
+    'expenses:read', 'expenses:write',
+    'dashboard:read',
+    'cases:read', 'cases:write',
+    'members:read', 'members:write',
+  ];
+  if (!Array.isArray(requestedPermissions)) {
+    return res.status(400).json({ message: 'Permissions must be an array.' });
+  }
+  const invalidPerms = requestedPermissions.filter((p) => !VALID_PERMISSIONS.includes(p));
+  if (invalidPerms.length > 0) {
+    return res.status(400).json({ message: `Unknown permissions: ${invalidPerms.join(', ')}.` });
+  }
+  // Strip any permissions the role already has by default — no need to store redundant grants
+  const { ROLE_DEFAULT_PERMISSIONS } = require('../middleware/authMiddleware');
+  const roleDefaults = ROLE_DEFAULT_PERMISSIONS[userType] || new Set();
+  const extraPermissions = roleDefaults.has('*')
+    ? []
+    : requestedPermissions.filter((p) => !roleDefaults.has(p));
 
   try {
     const tenant = await Tenant.findOne({ tenantId }).select('name').lean();
@@ -205,6 +228,7 @@ router.post('/register', verifyToken, async (req, res) => {
       email: cleanEmail,
       phoneNumber,
       userType,
+      permissions: extraPermissions,
       memberNumber,
       password: await hashPassword(password),
       mustChangePassword: true,

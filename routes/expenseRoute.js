@@ -3,13 +3,13 @@ const router = express.Router();
 const Expense = require("../models/expense");
 const Tenant = require("../models/tenantModel");
 const { ensureTenantDefaults } = require("../config/tenantTypes");
-const { verifyToken } = require("../middleware/authMiddleware");
+const { verifyToken, hasPermission } = require("../middleware/authMiddleware");
 
 // POST /api/expense
 router.post("/", verifyToken, async (req, res) => {
   try {
-    if (!["admin", "super"].includes(req.user?.userType)) {
-      return res.status(403).json({ error: "Only admins can record expenses." });
+    if (!hasPermission(req.user, 'expenses:write')) {
+      return res.status(403).json({ error: "Only admins and treasurers can record expenses." });
     }
 
     let { tenantId, expenseType, amount, date, beneficiary, description } = req.body;
@@ -103,8 +103,8 @@ router.get("/", verifyToken, async (req, res) => {
 // PUT /api/expense/:id
 router.put("/:id", verifyToken, async (req, res) => {
   try {
-    if (!["admin", "super"].includes(req.user?.userType)) {
-      return res.status(403).json({ error: "Only admins can edit expenses." });
+    if (!hasPermission(req.user, 'expenses:write')) {
+      return res.status(403).json({ error: "Only admins and treasurers can edit expenses." });
     }
 
     const { id } = req.params;
@@ -174,8 +174,8 @@ router.put("/:id", verifyToken, async (req, res) => {
 // DELETE /api/expense/:id
 router.delete("/:id", verifyToken, async (req, res) => {
   try {
-    if (!["admin", "super"].includes(req.user?.userType)) {
-      return res.status(403).json({ error: "Only admins can delete expenses." });
+    if (!hasPermission(req.user, 'expenses:write')) {
+      return res.status(403).json({ error: "Only admins and treasurers can delete expenses." });
     }
 
     const { id } = req.params;
