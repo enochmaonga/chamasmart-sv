@@ -715,6 +715,44 @@ router.patch('/users/:id', verifyToken, async (req, res) => {
     if (req.body[field] !== undefined) updates[field] = req.body[field];
   }
 
+  // Role change
+  if (req.body.userType !== undefined) {
+    const newUserType = req.body.userType;
+    if (!['user', 'admin', 'treasurer', 'secretary'].includes(newUserType)) {
+      return res.status(400).json({ message: 'User role must be Member, Secretary, Treasurer, or Admin.' });
+    }
+    updates.userType = newUserType;
+  }
+
+  // Explicit permission grants
+  if (req.body.permissions !== undefined) {
+    if (!Array.isArray(req.body.permissions)) {
+      return res.status(400).json({ message: 'Permissions must be an array.' });
+    }
+    const VALID_PERMISSIONS = [
+      'contributions:read', 'contributions:write',
+      'expenses:read', 'expenses:write',
+      'dashboard:read',
+      'cases:read', 'cases:write',
+      'members:read', 'members:write',
+    ];
+    const invalid = req.body.permissions.filter((p) => !VALID_PERMISSIONS.includes(p));
+    if (invalid.length > 0) {
+      return res.status(400).json({ message: `Unknown permissions: ${invalid.join(', ')}.` });
+    }
+    // Strip permissions the new (or existing) role already carries
+    const { ROLE_DEFAULT_PERMISSIONS } = require('../middleware/authMiddleware');
+    const effectiveUserType = updates.userType || req.body.userType;
+    if (effectiveUserType) {
+      const roleDefaults = ROLE_DEFAULT_PERMISSIONS[effectiveUserType] || new Set();
+      updates.permissions = roleDefaults.has('*')
+        ? []
+        : req.body.permissions.filter((p) => !roleDefaults.has(p));
+    } else {
+      updates.permissions = req.body.permissions;
+    }
+  }
+
   if (req.body.memberNumber !== undefined) {
     if (typeof req.body.memberNumber !== 'string') {
       return res.status(400).json({ message: 'Member number must be text.' });
