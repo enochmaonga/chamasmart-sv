@@ -91,21 +91,30 @@ async function sendOptionalPaymentAlert(payment) {
 // Neutral URL paths avoid Daraja-restricted keywords (mpesa, safaricom, etc.)
 // ══════════════════════════════════════════════════════════════════════════════
 
-// POST /api/payments/c2b/validate
-webhookRouter.post("/c2b/validate", (req, res) => {
-  if (!verifyCallbackToken(req.query?.token)) {
-    console.warn("Rejected C2B validation with invalid token.");
+// POST /api/payments/c2b/validate (also accepts path token to avoid Daraja stripping query strings)
+webhookRouter.post(["/c2b/validate", "/c2b/validate/:token"], (req, res) => {
+  const token = req.params?.token || req.query?.token;
+  if (!verifyCallbackToken(token)) {
+    console.warn("Rejected C2B validation with invalid token. Has token:", Boolean(token));
     return res.status(401).json({ ResultCode: "C2B00016", ResultDesc: "Unauthorized" });
   }
+
+  console.log("C2B validate hit:", {
+    transId: req.body?.TransID,
+    amount: req.body?.TransAmount,
+    shortCode: req.body?.BusinessShortCode,
+    billRef: req.body?.BillRefNumber,
+  });
 
   // Accept incoming Buy Goods Till payments
   return res.status(200).json({ ResultCode: 0, ResultDesc: "Accepted" });
 });
 
-// POST /api/payments/c2b/confirm
-webhookRouter.post("/c2b/confirm", async (req, res) => {
-  if (!verifyCallbackToken(req.query?.token)) {
-    console.warn("Rejected C2B confirmation with invalid token.");
+// POST /api/payments/c2b/confirm (also accepts path token to avoid Daraja stripping query strings)
+webhookRouter.post(["/c2b/confirm", "/c2b/confirm/:token"], async (req, res) => {
+  const token = req.params?.token || req.query?.token;
+  if (!verifyCallbackToken(token)) {
+    console.warn("Rejected C2B confirmation with invalid token. Has token:", Boolean(token));
     return res.status(401).json({ ResultCode: "C2B00016", ResultDesc: "Unauthorized" });
   }
 
@@ -114,7 +123,16 @@ webhookRouter.post("/c2b/confirm", async (req, res) => {
     const transId = String(body.TransID || "").trim();
     const amount = Number(body.TransAmount);
 
+    console.log("C2B confirm hit:", {
+      transId,
+      amount,
+      shortCode: body.BusinessShortCode,
+      billRef: body.BillRefNumber,
+      orgBalance: body.OrgAccountBalance,
+    });
+
     if (!transId || !Number.isFinite(amount) || amount <= 0) {
+      console.warn("C2B confirm ignored (missing TransID or invalid amount):", { transId, amount });
       return res.status(200).json({ ResultCode: 0, ResultDesc: "Accepted" });
     }
 
@@ -189,9 +207,10 @@ webhookRouter.post("/c2b/confirm", async (req, res) => {
 });
 
 // POST /api/payments/balance/result
-webhookRouter.post("/balance/result", async (req, res) => {
-  if (!verifyCallbackToken(req.query?.token)) {
-    console.warn("Rejected balance result callback with invalid token.");
+webhookRouter.post(["/balance/result", "/balance/result/:token"], async (req, res) => {
+  const token = req.params?.token || req.query?.token;
+  if (!verifyCallbackToken(token)) {
+    console.warn("Rejected balance result callback with invalid token. Has token:", Boolean(token));
     return res.status(401).json({ ResultCode: 1, ResultDesc: "Unauthorized" });
   }
 
@@ -244,8 +263,9 @@ webhookRouter.post("/balance/result", async (req, res) => {
 });
 
 // POST /api/payments/balance/timeout
-webhookRouter.post("/balance/timeout", async (req, res) => {
-  if (!verifyCallbackToken(req.query?.token)) {
+webhookRouter.post(["/balance/timeout", "/balance/timeout/:token"], async (req, res) => {
+  const token = req.params?.token || req.query?.token;
+  if (!verifyCallbackToken(token)) {
     return res.status(401).json({ ResultCode: 1, ResultDesc: "Unauthorized" });
   }
 
@@ -317,6 +337,12 @@ apiRouter.post("/c2b/register-urls", verifyToken, async (req, res) => {
 
   try {
     const result = await registerC2bUrls();
+    console.log("C2B URLs registered:", {
+      shortCode: result.shortCode,
+      validationUrl: result.validationUrl,
+      confirmationUrl: result.confirmationUrl,
+      responseDescription: result.ResponseDescription || result.responseDescription,
+    });
     return res.json({
       success: true,
       message: "C2B validation and confirmation URLs registered with Safaricom.",

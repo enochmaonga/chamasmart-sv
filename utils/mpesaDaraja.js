@@ -290,6 +290,16 @@ function appendToken(url, token) {
   return `${url}${separator}token=${encodeURIComponent(token)}`;
 }
 
+/**
+ * Appends secret token as a clean URL path segment instead of a query string,
+ * because Safaricom Daraja C2B v2 strips query strings from registered URLs.
+ */
+function appendPathToken(url, token) {
+  if (!url || !token) return url;
+  const base = url.split("?")[0].replace(/\/+$/, "");
+  return `${base}/${encodeURIComponent(token)}`;
+}
+
 function getC2bConfig() {
   const base = getMpesaConfig();
   const origin = deriveApiOrigin(base.callbackUrl);
@@ -416,8 +426,8 @@ async function registerC2bUrls() {
   const payload = {
     ShortCode: cfg.c2bShortCode,
     ResponseType: cfg.c2bResponseType === "Cancelled" ? "Cancelled" : "Completed",
-    ValidationURL: appendToken(cfg.validationUrl, cfg.callbackToken),
-    ConfirmationURL: appendToken(cfg.confirmationUrl, cfg.callbackToken),
+    ValidationURL: appendPathToken(cfg.validationUrl, cfg.callbackToken),
+    ConfirmationURL: appendPathToken(cfg.confirmationUrl, cfg.callbackToken),
   };
 
   const response = await fetch(`${cfg.baseUrl}/mpesa/c2b/v2/registerurl`, {
@@ -469,8 +479,8 @@ async function queryAccountBalance({ remarks = "Till Balance Check" } = {}) {
     PartyA: cfg.storeNumber,
     IdentifierType: "4",
     Remarks: String(remarks || "Till Balance Check").slice(0, 100),
-    QueueTimeOutURL: appendToken(cfg.balanceTimeoutUrl, cfg.callbackToken),
-    ResultURL: appendToken(cfg.balanceResultUrl, cfg.callbackToken),
+    QueueTimeOutURL: appendPathToken(cfg.balanceTimeoutUrl, cfg.callbackToken),
+    ResultURL: appendPathToken(cfg.balanceResultUrl, cfg.callbackToken),
   };
 
   const response = await fetch(`${cfg.baseUrl}/mpesa/accountbalance/v1/query`, {
@@ -512,6 +522,7 @@ module.exports = {
   sanitizeAccountReference,
   sanitizeTransactionDesc,
   verifyCallbackToken,
+  appendPathToken,
   parseCallbackMetadata,
   parseDarajaTransTime,
   parseAccountBalanceString,
