@@ -25,6 +25,36 @@ const router = express.Router();
 const MIN_AMOUNT_KES = 1;
 const MAX_AMOUNT_KES = 250000;
 
+let indexesEnsured = false;
+
+/**
+ * Drops legacy sparse unique indexes on checkoutRequestId / mpesaReceiptNumber
+ * (which collide on null values) and rebuilds partialFilterExpression indexes.
+ */
+async function ensureMpesaIndexes() {
+  if (indexesEnsured || mongoose.connection.readyState !== 1) return;
+  try {
+    const indexes = await MpesaTransaction.collection.indexes();
+    for (const idx of indexes) {
+      if (
+        (idx.name === "checkoutRequestId_1" || idx.name === "mpesaReceiptNumber_1") &&
+        idx.unique &&
+        !idx.partialFilterExpression
+      ) {
+        await MpesaTransaction.collection.dropIndex(idx.name);
+        console.log(`Dropped legacy M-Pesa index: ${idx.name}`);
+      }
+    }
+    await MpesaTransaction.syncIndexes();
+    indexesEnsured = true;
+  } catch (err) {
+    // Don't block requests if collection doesn't exist yet
+    if (err.codeName !== "NamespaceNotFound") {
+      console.warn("ensureMpesaIndexes warning:", err.message);
+    }
+  }
+}
+
 const stkPushLimiter = createRateLimiter({
   windowMs: 10 * 60 * 1000,
   max: 10,
@@ -85,8 +115,8 @@ async function settleSuccessfulTransaction(txDoc, {
         status: "completed",
         resultCode: Number(resultCode),
         resultDesc,
-        mpesaReceiptNumber: mpesaReceiptNumber || txDoc.mpesaReceiptNumber,
-        transactionDate: transactionDate || txDoc.transactionDate,
+        ...(mpesaReceiptNumber ? { mpesaReceiptNumber } : {}),
+        ...(transactionDate ? { transactionDate } : {}),
         contributionPosted: true,
         contributionPostedAt: new Date(),
         postingError: null,
@@ -245,6 +275,8 @@ router.post("/stk-push", verifyToken, stkPushLimiter, async (req, res) => {
     const { canonicalType } = await resolveTenantContributionType(requestedTenantId, contributionType);
     const cfg = getMpesaConfig();
 
+    await ensureMpesaIndexes();
+
     const tx = await MpesaTransaction.create({
       tenantId: requestedTenantId,
       memberId: targetMember._id,
@@ -309,6 +341,7 @@ router.post("/stk-push", verifyToken, stkPushLimiter, async (req, res) => {
     return res.status(500).json({
       success: false,
       error: "Unable to initiate M-Pesa payment right now.",
+      ...(err.code === 11000 ? { reason: "duplicate_index_key" } : {}),
     });
   }
 });

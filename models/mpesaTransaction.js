@@ -19,8 +19,8 @@ const mpesaTransactionSchema = new mongoose.Schema(
     accountReference: { type: String, required: true },
     transactionDesc: { type: String, required: true },
     merchantRequestId: { type: String, default: null, index: true },
-    checkoutRequestId: { type: String, default: null },
-    mpesaReceiptNumber: { type: String, default: null },
+    checkoutRequestId: { type: String },
+    mpesaReceiptNumber: { type: String },
     transactionDate: { type: String, default: null },
     status: {
       type: String,
