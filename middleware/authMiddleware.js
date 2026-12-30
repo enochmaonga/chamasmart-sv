@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
+const User = require('../models/user');
 
-const verifyToken = (req, res, next) => {
+const verifyToken = async (req, res, next) => {
   const authHeader = req.headers.authorization;
 
   if (!authHeader?.startsWith('Bearer ')) {
@@ -12,10 +13,32 @@ const verifyToken = (req, res, next) => {
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    req.user = decoded; // { id, email, userType, tenantId?, permissions? }
+    const dbUser = await User.findById(decoded.id)
+      .select('tokenVersion state userType tenantId')
+      .lean();
+
+    if (!dbUser) {
+      return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+
+    if (dbUser.state && dbUser.state.toLowerCase() !== 'active') {
+      return res.status(401).json({ error: 'Account is inactive. Please contact an administrator.' });
+    }
+
+    if ((decoded.tokenVersion ?? 0) !== (dbUser.tokenVersion ?? 0)) {
+      return res.status(401).json({ error: 'Session invalidated after a password change. Please sign in again.' });
+    }
+
+    req.user = {
+      ...decoded,
+      userType: dbUser.userType,
+      tenantId: dbUser.tenantId || decoded.tenantId,
+    }; // { id, email, userType, tenantId?, permissions?, tokenVersion }
 
     // Only attach tenantId if it exists (super user won't have one)
-    if (decoded.tenantId) {
+    if (req.user.tenantId && req.user.userType !== 'super') {
+      req.tenantId = req.user.tenantId;
+    } else if (decoded.tenantId) {
       req.tenantId = decoded.tenantId;
     }
 

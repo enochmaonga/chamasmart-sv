@@ -150,6 +150,11 @@ router.post('/login', async (req, res) => {
             passwordChangeTokenHash: _passwordChangeTokenHash,
             passwordChangeTokenExpiresAt: _passwordChangeTokenExpiresAt,
             passwordChangeTemporaryHash: _passwordChangeTemporaryHash,
+            recoveryCodes: _recoveryCodes,
+            recoveryCodeFailedAttempts: _recoveryCodeFailedAttempts,
+            recoveryCodeLockedUntil: _recoveryCodeLockedUntil,
+            tokenVersion: _tokenVersion,
+            passwordChangedAt: _passwordChangedAt,
             ...userData
         } = user;
 
@@ -158,6 +163,7 @@ router.post('/login', async (req, res) => {
             email: user.email,
             userType: user.userType,
             permissions: Array.isArray(user.permissions) ? user.permissions : [],
+            tokenVersion: user.tokenVersion ?? 0,
         };
 
         // If normal tenant user, confirm tenant exists and attach tenantId

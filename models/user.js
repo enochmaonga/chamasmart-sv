@@ -39,6 +39,21 @@ const userSchema = new mongoose.Schema({
   },
   resetPasswordToken: { type: String, default: null },
   resetPasswordExpires: { type: Date, default: null },
+  tokenVersion: { type: Number, default: 0 },
+  passwordChangedAt: { type: Date, default: null },
+  recoveryCodes: {
+    type: [
+      {
+        codeHash: { type: String, required: true },
+        usedAt: { type: Date, default: null },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
+    default: [],
+    select: false,
+  },
+  recoveryCodeFailedAttempts: { type: Number, default: 0, select: false },
+  recoveryCodeLockedUntil: { type: Date, default: null, select: false },
   createdAt: { type: Date, default: Date.now },
 });
 

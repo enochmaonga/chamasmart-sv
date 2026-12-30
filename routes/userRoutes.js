@@ -6,6 +6,7 @@ const router = express.Router();
 const jwt = require('jsonwebtoken');
 const sendEmail = require('../utils/sendEmail');
 const User = require('../models/user');
+const PasswordResetRequest = require('../models/passwordResetRequest');
 const Contribution = require('../models/contributionModel');
 const CaseContribution = require('../models/caseContribution');
 const { verifyToken } = require('../middleware/authMiddleware');
@@ -16,11 +17,24 @@ const { createUniqueUsername } = require('../utils/username');
 const { getMemberDisplayName } = require('../utils/memberName');
 const { generateTemporaryPassword } = require('../utils/temporaryPassword');
 const { hashPassword, comparePassword } = require('../utils/passwordHash');
+const { createRateLimiter } = require('../utils/rateLimiter');
 
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
 const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const GENERIC_FORGOT_MESSAGE =
   'If an account matches those details, a password reset link has been sent to your email.';
+
+const forgotEmailLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: 'Too many password reset requests. Please try again in 15 minutes.',
+});
+
+const resetSubmitLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many password reset attempts. Please try again in 15 minutes.',
+});
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -324,6 +338,7 @@ router.post('/complete-password-change', async (req, res) => {
       return res.status(400).json({ message: 'Choose a password different from the temporary password.' });
     }
 
+    const now = new Date();
     const updatedUser = await User.findOneAndUpdate(
       { ...challengeQuery, _id: changeSession._id },
       {
@@ -334,7 +349,9 @@ router.post('/complete-password-change', async (req, res) => {
           passwordChangeTemporaryHash: null,
           passwordChangeTokenHash: null,
           passwordChangeTokenExpiresAt: null,
+          passwordChangedAt: now,
         },
+        $inc: { tokenVersion: 1 },
       },
       { new: true }
     ).select('_id');
@@ -345,6 +362,15 @@ router.post('/complete-password-change', async (req, res) => {
       });
     }
 
+    await PasswordResetRequest.updateMany(
+      { userId: updatedUser._id, status: 'approved' },
+      { $set: { status: 'completed', completedAt: now } }
+    );
+    await PasswordResetRequest.updateMany(
+      { userId: updatedUser._id, status: 'pending' },
+      { $set: { status: 'cancelled' } }
+    );
+
     return res.json({ success: true, message: 'Password changed. Sign in with your new password.' });
   } catch (err) {
     console.error('Complete password change error:', err);
@@ -352,8 +378,8 @@ router.post('/complete-password-change', async (req, res) => {
   }
 });
 
-// POST /api/forgot-password - Send password reset link to user's registered email (or return local reset link on localhost when mail is unconfigured)
-router.post('/forgot-password', async (req, res) => {
+// POST /api/forgot-password - Optional email reset when SMTP is configured (or local loopback fallback in dev)
+router.post('/forgot-password', forgotEmailLimiter, async (req, res) => {
   const { email, memberNumber, tenantId } = req.body;
 
   if (!email || typeof email !== 'string' || !email.trim().includes('@')) {
@@ -362,6 +388,13 @@ router.post('/forgot-password', async (req, res) => {
 
   try {
     const localAllowed = isLocalResetAllowed(req);
+    if (!sendEmail.isEmailConfigured() && !localAllowed) {
+      return res.status(503).json({
+        emailConfigured: false,
+        message: 'Email reset is not available right now. Please request an administrator reset or use a recovery code.',
+      });
+    }
+
     const matches = await findMatchingResetUsers({ email, memberNumber, tenantId });
 
     if (matches.length === 0) {
@@ -409,6 +442,7 @@ router.post('/forgot-password', async (req, res) => {
 
 // GET /api/reset-password/verify?token=... - Validate reset token before rendering form
 router.get('/reset-password/verify', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const { token } = req.query;
 
   if (!token || typeof token !== 'string') {
@@ -436,12 +470,19 @@ router.get('/reset-password/verify', async (req, res) => {
 });
 
 // POST /api/reset-password
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', resetSubmitLimiter, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const { token, email, memberNumber, tenantId, newPassword } = req.body;
 
   try {
-    // Allow legacy direct request without token to trigger a reset email
+    // Allow legacy direct request without token ONLY when email service is configured
     if (!token && email) {
+      if (!sendEmail.isEmailConfigured()) {
+        return res.status(400).json({
+          message: 'A valid password reset token is required. Use an administrator reset request or recovery code.',
+        });
+      }
+
       if (typeof email !== 'string' || !email.trim().includes('@')) {
         return res.status(400).json({ message: 'Please provide a valid email address' });
       }
@@ -468,26 +509,64 @@ router.post('/reset-password', async (req, res) => {
     const passwordError = getPasswordPolicyError(newPassword);
     if (passwordError) return res.status(400).json({ message: passwordError });
 
-    const user = await User.findOne({
-      resetPasswordToken: hashResetToken(token.trim()),
-      resetPasswordExpires: { $gt: new Date() },
-    });
+    const tokenHash = hashResetToken(token.trim());
+    const now = new Date();
+    const existingUser = await User.findOne({
+      resetPasswordToken: tokenHash,
+      resetPasswordExpires: { $gt: now },
+    }).select('_id password');
 
-    if (!user) {
+    if (!existingUser) {
       return res.status(400).json({
         message: 'Reset token is invalid or has expired. Please request a new reset link.',
       });
     }
 
-    user.password = await hashPassword(newPassword);
-    user.mustChangePassword = false;
-    user.temporaryPasswordExpiresAt = null;
-    user.passwordChangeTemporaryHash = null;
-    user.passwordChangeTokenHash = null;
-    user.passwordChangeTokenExpiresAt = null;
-    user.resetPasswordToken = null;
-    user.resetPasswordExpires = null;
-    await user.save();
+    if (existingUser.password && await comparePassword(newPassword, existingUser.password)) {
+      return res.status(400).json({
+        message: 'Choose a new password different from your current password.',
+      });
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: existingUser._id,
+        resetPasswordToken: tokenHash,
+        resetPasswordExpires: { $gt: now },
+      },
+      {
+        $set: {
+          password: await hashPassword(newPassword),
+          mustChangePassword: false,
+          temporaryPasswordExpiresAt: null,
+          temporaryPasswordFailedAttempts: 0,
+          temporaryPasswordLockedUntil: null,
+          passwordChangeTemporaryHash: null,
+          passwordChangeTokenHash: null,
+          passwordChangeTokenExpiresAt: null,
+          resetPasswordToken: null,
+          resetPasswordExpires: null,
+          passwordChangedAt: now,
+        },
+        $inc: { tokenVersion: 1 },
+      },
+      { new: true }
+    ).select('_id');
+
+    if (!updatedUser) {
+      return res.status(400).json({
+        message: 'Reset token is invalid or has expired. Please request a new reset link.',
+      });
+    }
+
+    await PasswordResetRequest.updateMany(
+      { userId: updatedUser._id, status: 'approved' },
+      { $set: { status: 'completed', completedAt: now } }
+    );
+    await PasswordResetRequest.updateMany(
+      { userId: updatedUser._id, status: 'pending' },
+      { $set: { status: 'cancelled' } }
+    );
 
     return res.json({ success: true, message: 'Password reset successfully. You can now log in.' });
   } catch (err) {
@@ -500,6 +579,7 @@ router.post('/reset-password', async (req, res) => {
 });
 
 router.post('/users/:id/temporary-password', verifyToken, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   if (!req.user || !['admin', 'super'].includes(req.user.userType)) {
     return res.status(403).json({ message: 'Only tenant administrators can issue temporary passwords.' });
   }
@@ -523,11 +603,17 @@ router.post('/users/:id/temporary-password', verifyToken, async (req, res) => {
     });
 
     if (!user) return res.status(404).json({ message: 'Member not found.' });
+    if (String(user._id) === String(req.user.id)) {
+      return res.status(400).json({ message: 'Use the Security page to change your own password.' });
+    }
+    if (req.user.userType !== 'super' && ['admin', 'super'].includes(user.userType)) {
+      return res.status(403).json({ message: 'Only a platform super administrator can reset an admin password.' });
+    }
     if (user.state && user.state.toLowerCase() !== 'active') {
       return res.status(400).json({ message: 'Activate this member before issuing a temporary password.' });
     }
 
-    const temporaryPassword = generateTemporaryPassword();
+    const temporaryPassword = generateTemporaryPassword(12);
     if (!user.username) {
       user.username = await createUniqueUsername(user.firstName, user.lastName, User);
     }
@@ -542,7 +628,13 @@ router.post('/users/:id/temporary-password', verifyToken, async (req, res) => {
     user.passwordChangeTokenExpiresAt = null;
     user.resetPasswordToken = null;
     user.resetPasswordExpires = null;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
+
+    await PasswordResetRequest.updateMany(
+      { userId: user._id, status: 'pending' },
+      { $set: { status: 'cancelled' } }
+    );
 
     return res.json({
       success: true,

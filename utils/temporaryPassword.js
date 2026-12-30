@@ -2,8 +2,8 @@ const crypto = require("crypto");
 
 const PASSWORD_CHARACTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-function generateTemporaryPassword() {
-  return Array.from({ length: 6 }, () =>
+function generateTemporaryPassword(length = 12) {
+  return Array.from({ length }, () =>
     PASSWORD_CHARACTERS[crypto.randomInt(PASSWORD_CHARACTERS.length)]
   ).join("");
 }

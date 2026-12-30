@@ -9,6 +9,7 @@ dotenv.config();
 
 const userRoutes = require('./routes/userRoutes');
 const authRoutes = require('./routes/authRoutes');
+const passwordRecoveryRoutes = require('./routes/passwordRecoveryRoutes');
 const contributionRoutes = require('./routes/contributionRoutes');
 const tenantRegRoute = require('./routes/tenantRegRoute');
 const dashboardRoutes = require('./routes/dashboardRoutes');
@@ -65,6 +66,7 @@ app.get('/health', (req, res) => {
 // API routes
 app.use('/api', userRoutes);
 app.use('/api', authRoutes);
+app.use('/api', passwordRecoveryRoutes);
 app.use('/api/contributions', contributionRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/cases', caseRoutes);
