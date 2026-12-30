@@ -8,89 +8,16 @@ const Tenant = require("../models/tenantModel");
 
 const { ensureTenantDefaults } = require("../config/tenantTypes");
 const { verifyToken, hasPermission } = require("../middleware/authMiddleware");
-
-const VALID_MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
-
-const MONTH_ABBREVIATIONS = {
-  jan: "January",
-  feb: "February",
-  mar: "March",
-  apr: "April",
-  may: "May",
-  jun: "June",
-  jul: "July",
-  aug: "August",
-  sep: "September",
-  oct: "October",
-  nov: "November",
-  dec: "December",
-};
-
-// --------------------------------------------------
-// HELPER FUNCTIONS
-// --------------------------------------------------
-
-function normalizeMonth(month) {
-  if (!month) return null;
-
-  const cleaned = String(month).trim().toLowerCase();
-
-  const fullMonth = VALID_MONTHS.find(
-    (item) => item.toLowerCase() === cleaned
-  );
-
-  if (fullMonth) return fullMonth;
-
-  return MONTH_ABBREVIATIONS[cleaned] || null;
-}
-
-function normalizeType(type) {
-  return String(type || "").trim().toLowerCase();
-}
-
-function createMonthlyMap(initialAmount = 0) {
-  return Object.fromEntries(
-    VALID_MONTHS.map((month) => [month, initialAmount])
-  );
-}
-
-function getNumericAmount(value) {
-  const amount = Number(value);
-  return Number.isFinite(amount) ? amount : 0;
-}
-
-function getYearEntry(contributions, year) {
-  return contributions.find(
-    (entry) => Number(entry.year) === Number(year)
-  );
-}
-
-function findTypeEntry(byType, contributionType) {
-  const normalizedType = normalizeType(contributionType);
-
-  return byType.find(
-    (entry) => normalizeType(entry.type) === normalizedType
-  );
-}
-
-function getContributionTypes(tenant) {
-  return Array.isArray(tenant.contributionTypes)
-    ? tenant.contributionTypes
-    : [];
-}
+const {
+  normalizeMonth,
+  normalizeType,
+  createMonthlyMap,
+  getNumericAmount,
+  getYearEntry,
+  findTypeEntry,
+  getContributionTypes,
+  applyContribution,
+} = require("../utils/recordContribution");
 
 // --------------------------------------------------
 // POST /api/contributions
@@ -181,242 +108,32 @@ router.post("/", verifyToken, async (req, res) => {
       });
     }
 
-    // 3. FIND TENANT AND VALIDATE CONTRIBUTION TYPE
-
-    const tenant = await Tenant.findOne({ tenantId });
-
-    if (!tenant) {
-      return res.status(404).json({
-        error: "Tenant not found.",
-      });
-    }
-
-    await ensureTenantDefaults(tenant, Tenant);
-
-    const availableTypes = getContributionTypes(tenant);
-
-    if (!availableTypes.length) {
-      return res.status(400).json({
-        error: "No contribution types are configured for this tenant.",
-      });
-    }
-
-    const requestedType =
-      String(contributionType || availableTypes[0]).trim();
-
-    // Match case-insensitively, but use the tenant's canonical value.
-    const canonicalType = availableTypes.find(
-      (type) => normalizeType(type) === normalizeType(requestedType)
-    );
-
-    if (!canonicalType) {
-      return res.status(400).json({
-        error: "Invalid contribution type for this tenant.",
-        requestedType,
-        availableTypes,
-      });
-    }
-
-    contributionType = canonicalType;
-
-    // 4. FIND MEMBER
-
-    const user = await User.findOne({
+    // 3. APPLY CONTRIBUTION VIA SHARED HELPER
+    const saved = await applyContribution({
       tenantId,
       memberNumber,
-    })
-      .select(
-        "firstName lastName spouseFirstName spouseLastName"
-      )
-      .lean();
-
-    if (!user) {
-      return res.status(404).json({
-        error: "Member not found in this tenant.",
-      });
-    }
-
-    const {
-      firstName,
-      lastName,
-      spouseFirstName,
-      spouseLastName,
-    } = user;
-
-    // 5. FIND OR CREATE CONTRIBUTION DOCUMENT
-
-    let contributionDoc = await Contribution.findOne({
-      tenantId,
-      memberNumber,
+      contributionType,
+      amount,
+      month: normalizedMonth,
+      year,
+      mode: operationMode,
     });
 
-    // --------------------------------------------------
-    // CASE A: NEW MEMBER CONTRIBUTION DOCUMENT
-    // --------------------------------------------------
-
-    if (!contributionDoc) {
-      const monthly = createMonthlyMap();
-
-      monthly[normalizedMonth] = amount;
-
-      const typeMonthly = createMonthlyMap();
-
-      typeMonthly[normalizedMonth] = amount;
-
-      contributionDoc = new Contribution({
-        tenantId,
-        memberNumber,
-        firstName,
-        lastName,
-        spouseFirstName: spouseFirstName || "",
-        spouseLastName: spouseLastName || "",
-
-        contributions: [
-          {
-            year,
-            monthly,
-            byType: [
-              {
-                type: contributionType,
-                monthly: typeMonthly,
-              },
-            ],
-          },
-        ],
-      });
-    } else {
-      // --------------------------------------------------
-      // CASE B: EXISTING MEMBER DOCUMENT
-      // --------------------------------------------------
-
-      if (!Array.isArray(contributionDoc.contributions)) {
-        contributionDoc.contributions = [];
-      }
-
-      let yearEntry = getYearEntry(
-        contributionDoc.contributions,
-        year
-      );
-
-      // --------------------------------------------------
-      // CASE B1: EXISTING YEAR
-      // --------------------------------------------------
-
-      if (yearEntry) {
-        if (!yearEntry.monthly) {
-          yearEntry.monthly = createMonthlyMap();
-        }
-
-        if (!Array.isArray(yearEntry.byType)) {
-          yearEntry.byType = [];
-        }
-
-        // Ensure canonical type names for the matched entry.
-        let typeEntry = findTypeEntry(
-          yearEntry.byType,
-          contributionType
-        );
-
-        // Create type entry when it does not exist, then re-read the Mongoose subdocument reference.
-        if (!typeEntry) {
-          yearEntry.byType.push({
-            type: contributionType,
-            monthly: createMonthlyMap(),
-          });
-          typeEntry = yearEntry.byType[yearEntry.byType.length - 1];
-        } else {
-          typeEntry.type = contributionType;
-
-          if (!typeEntry.monthly) {
-            typeEntry.monthly = createMonthlyMap();
-          }
-        }
-
-        // ----------------------------------------------
-        // CALCULATE THE NEW TYPE AMOUNT
-        // ----------------------------------------------
-
-        const currentOverallAmount = getNumericAmount(
-          yearEntry.monthly[normalizedMonth]
-        );
-
-        const currentTypeAmount = getNumericAmount(
-          typeEntry.monthly[normalizedMonth]
-        );
-
-        const nextTypeAmount =
-          operationMode === "set"
-            ? amount
-            : currentTypeAmount + amount;
-
-        // Difference between old and new type amount.
-        const difference = nextTypeAmount - currentTypeAmount;
-
-        // ----------------------------------------------
-        // UPDATE BOTH TOTALS
-        // ----------------------------------------------
-
-        typeEntry.monthly[normalizedMonth] = nextTypeAmount;
-
-        yearEntry.monthly[normalizedMonth] =
-          currentOverallAmount + difference;
-      }
-
-      // --------------------------------------------------
-      // CASE B2: NEW YEAR FOR EXISTING MEMBER
-      // --------------------------------------------------
-
-      else {
-        const monthly = createMonthlyMap();
-        monthly[normalizedMonth] = amount;
-
-        const typeMonthly = createMonthlyMap();
-        typeMonthly[normalizedMonth] = amount;
-
-        contributionDoc.contributions.push({
-          year,
-          monthly,
-          byType: [
-            {
-              type: contributionType,
-              monthly: typeMonthly,
-            },
-          ],
-        });
-      }
-    }
-
-    // 6. UPDATE MEMBER DETAILS
-
-    contributionDoc.firstName = firstName;
-    contributionDoc.lastName = lastName;
-    contributionDoc.spouseFirstName = spouseFirstName || "";
-    contributionDoc.spouseLastName = spouseLastName || "";
-
-    // 7. ENSURE NESTED CONTRIBUTIONS ARE MARKED MODIFIED
-
-    contributionDoc.markModified("contributions");
-
-    // 8. SAVE
-
-    await contributionDoc.save();
-
-    // 9. RETURN SUCCESS
+    // 4. RETURN SUCCESS
 
     return res.status(201).json({
       message: "Contribution saved successfully.",
-      data: {
-        tenantId,
-        memberNumber,
-        contributionType,
-        amount,
-        month: normalizedMonth,
-        year,
-        mode: operationMode,
-      },
+      data: saved,
     });
 
   } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        error: error.message,
+        ...(error.requestedType ? { requestedType: error.requestedType } : {}),
+        ...(error.availableTypes ? { availableTypes: error.availableTypes } : {}),
+      });
+    }
     console.error("Error processing contribution:", error);
 
     return res.status(500).json({
