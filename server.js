@@ -18,6 +18,7 @@ const expenseRoute = require('./routes/expenseRoute');
 const superUserDashboardRoute = require('./routes/superUserDashboardRoute');
 const statementRoutes = require('./routes/statementRoutes');
 const mpesaRoutes = require('./routes/mpesaRoutes');
+const { webhookRouter: c2bWebhookRouter, apiRouter: c2bApiRouter } = require('./routes/mpesaC2bRoutes');
 
 const app = express();
 
@@ -76,6 +77,8 @@ app.use('/api/expense', expenseRoute);
 app.use('/api/superuser', superUserDashboardRoute);
 app.use('/api/statements', statementRoutes);
 app.use('/api/mpesa', mpesaRoutes);
+app.use('/api/mpesa', c2bApiRouter);
+app.use('/api/payments', c2bWebhookRouter);
 
 // MongoDB configuration
 const MONGO_URI =
